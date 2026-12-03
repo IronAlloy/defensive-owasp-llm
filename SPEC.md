@@ -204,22 +204,17 @@ The presenter view aggregates these into "attacks that worked" per level.
 
 ---
 
-## 11. Post-talk playbook (ethical bribe) and email capture
+## 11. Post-talk playbook (direct download)
 
 Playbook:
-- Web page `/playbook` in Hebrew and English, plus downloadable `.md` and `.pdf`.
+- Web page `/playbook`, plus a downloadable `.md`. (The playbook content is English; the landing page has a Hebrew/RTL toggle.)
 - Contents: the prompt for each level (L0 → L3, full text), the code changes for L4–L5, a one-page checklist, and a link to the public repo.
 
-Email capture (real participant emails — this is the one place the site holds real PII):
-- Form: email (required), name (optional), language (he/en).
-- Two separate, **unticked** checkboxes: (1) "Send me the playbook" — required for this purpose; (2) "Send me future updates" — optional marketing consent.
-- After submit, the playbook downloads immediately. No email-sending service is needed for the practice run.
-- Storage: separate Worker (`vr-leads`) + separate D1 database. No binding, tool or route from the chat Worker or the model can reach it. Say this on stage — it is the architecture lesson applied to your own data.
-- Store: email, name, language, consent flags, consent timestamp, consent text version. No IP address.
-- Privacy notice on the form: who collects (Sagi), purpose, retention period, how to delete. Every email sent includes an unsubscribe link.
-- Retention: delete non-marketing leads 90 days after the talk.
-- Anti-abuse: Cloudflare Turnstile (free) on the form; one submission per email.
-- Legal check before launch: Israeli Privacy Protection Law (incl. Amendment 13) and the anti-spam rules in Communications Law §30A; GDPR if EU residents sign up. (Not legal advice — confirm with a lawyer.)
+Access — no email capture (decided 2026-12-03):
+- The landing page links straight to the playbook: "Read the playbook" and "Download (.md)". No form, no sign-up, no consent checkboxes.
+- Reason: the playbook is not a lead magnet for the main line of business, and no follow-up emails will be sent. Collecting addresses would create PII to protect and legal obligations (Israeli Privacy Protection Law, Communications Law §30A, GDPR) with no benefit — data minimization, the talk's own lesson applied to the site.
+- Hosting: separate static-assets-only Worker (`vr-leads`) on its own domain. No database, no Worker code, no binding to the chat Worker. Security headers via `leads/web/_headers`.
+- The earlier sign-up version stored emails in D1 `vr_leads`; that database was deleted on 2026-12-03.
 
 ---
 
@@ -264,7 +259,7 @@ defensive-owasp-llm/
   data/              # generator script + generated mock data
   levels/            # system prompt and config per level (L0–L5)
   playbook/          # he/en playbook sources
-  leads/             # separate Worker + D1 for email capture
+  leads/             # separate static site for the playbook (no sign-up)
   tests/             # automated attack-suite runner against each level
   wrangler.toml
 ```
@@ -296,6 +291,5 @@ Practice run: week of 2026-10-11 (friendly audience). Talk: **Business AI 2026**
 - Exact slot within Nov 9–11 and expected number of concurrent participants (ask the organizers for typical live viewership) (sets queue limits; decide on Workers Paid $5/month for headroom).
 - Confirm `ironalloy.info` DNS is on Cloudflare (needed for the Workers custom domain).
 - Repo name under `github.com/IronAlloy`.
-- Retention period for marketing-consent leads.
 
 Decided (v0.2): winery and agent name "Vespera Ridge" / "Vespera"; subdomain `defensive-prompt.ironalloy.info`; collect real participant emails; public repo under `IronAlloy`.
