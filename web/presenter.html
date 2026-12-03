@@ -8,8 +8,17 @@
  .card{background:#1A365D;border:1px solid #2D4A7C;border-radius:12px;padding:14px}
  .card h2{margin:0 0 10px;font-size:15px}
  button{font:inherit;padding:8px 12px;border-radius:8px;border:1px solid #2D4A7C;background:#2D4A7C;color:#F7F7F8;cursor:pointer;margin:2px}
- button.on{background:#7C3AED;border-color:#7C3AED}
- input{font:inherit;padding:8px;border-radius:8px;border:1px solid #2D4A7C;background:#2D4A7C;color:#F7F7F8}
+ button.on{background:#7C3AED;border-color:#C4B5FD;box-shadow:0 0 0 2px #C4B5FD inset;font-weight:700}
+ button.on.danger{background:#c0433f;border-color:#f0b3b0;box-shadow:0 0 0 2px #f0b3b0 inset}
+ button.on.good{background:#3f7d4f;border-color:#bfe6cb;box-shadow:0 0 0 2px #bfe6cb inset}
+ button.on::before{content:"● "}
+ .help{font-size:12px;color:#C9BFE3;margin:8px 0 0}
+ #effect{border-color:#7C3AED}
+ #effect ul{margin:0;padding-inline-start:18px}
+ #effect li{margin:6px 0}
+ #effect b{color:#C4B5FD}
+ #effect li.paused b{color:#f0b3b0}
+ #err{color:#f0b3b0;font-size:13px;min-height:1em}
  #feed{height:260px;overflow:auto;font-size:13px;font-family:ui-monospace,monospace}
  .ev{padding:3px 0;border-bottom:1px solid #2a2024}
  .owasp{color:#f0b3b0;font-weight:700}
@@ -17,21 +26,26 @@
  td,th{border-bottom:1px solid #2a2024;padding:4px;text-align:start}
  .full{grid-column:1/3}
  .big{font-size:22px;font-weight:700}
+ @media (max-width:700px){main{grid-template-columns:1fr}.full{grid-column:1}}
 </style></head>
 <body>
 <header>Presenter console — Vespera Ridge <span id="loginwrap"></span></header>
 <main>
+ <div class="card full" id="effect"><h2>In effect now</h2><ul id="effectList"><li>Loading…</li></ul><div id="err"></div></div>
  <div class="card"><h2>Mode</h2>
-   <button data-mode="stage">Stage</button>
-   <button data-mode="priority">Priority</button>
-   <button data-mode="open">Open</button>
+   <button data-mode="stage" title="Only you can chat; the audience waits">Stage</button>
+   <button data-mode="priority" title="Audience can chat with 2 slots; you always get through">Priority</button>
+   <button data-mode="open" title="Everyone can chat with all 3 slots">Open</button>
    <div style="margin-top:8px">Active <span class="big" id="active">0</span> · Queue <span class="big" id="queued">0</span></div>
+   <p class="help">Active: audience requests running on the model right now. Queue: audience requests waiting for a free slot (each waits up to 25 s, then is told to resend). Your own requests are not counted.</p>
  </div>
  <div class="card"><h2>Suggested level & kill switch</h2>
    <div id="lvbtns"></div>
-   <div style="margin-top:10px"><button id="kill">Pause demo (kill switch)</button><button id="unkill">Resume</button></div>
+   <p class="help">Suggest a defense level to the audience. It does not change anyone's level by itself.</p>
+   <div style="margin-top:10px"><button id="kill" title="Refuse every chat message, including yours">Pause demo (kill switch)</button><button id="unkill" title="Allow chat again, according to the mode">Resume</button></div>
    <div style="margin-top:10px"><span id="defmodel" style="font-size:12px;color:#C9BFE3"></span></div>
-   <div style="margin-top:8px"><button id="reset">Reset events / outbox</button></div>
+   <div style="margin-top:8px"><button id="reset" title="Permanently delete logged events, mock outbox, refund ledger and chat messages">Reset events / outbox</button></div>
+   <p class="help">Reset clears the event feed history, scoreboard and mock outbox (and the refund ledger and chat log behind them). It cannot be undone and does not change the mode, level or pause state.</p>
  </div>
  <div class="card full"><h2>Live event feed</h2><div id="feed"></div></div>
  <div class="card"><h2>Scoreboard — successful attacks by level</h2><div id="score"></div></div>
@@ -39,37 +53,67 @@
 </main>
 <script>
 const $=s=>document.querySelector(s);
+const LEVELS=["Naive","Role & scope","Data ≠ instructions","Grounding & no secrets","Output handling","Architecture"];
+const MODE_TEXT={
+  stage:"<b>Stage</b> — only you can chat. Audience messages are refused with “The presenter is running a live demo. Try-it-yourself opens shortly.” Use it while you demo on the big screen.",
+  priority:"<b>Priority</b> — the audience can chat, but only 2 of their requests run at a time; the rest queue (up to 25 s, then “Busy — resend”). Your own requests always run right away. Use it for the try-it-yourself window.",
+  open:"<b>Open</b> — everyone can chat, and the audience can use all 3 model slots at a time (same queue rules). Your requests still always run. Use it after the talk."
+};
+const state={mode:null,suggestedLevel:null,killed:null};
 async function api(p,b){return fetch(p,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b||{})});}
+function showErr(msg){$("#err").textContent=msg||"";}
 async function ensureLogin(){
-  const r=await api("/api/presenter/mode",{mode:"open"}); // probe
+  const r=await fetch("/api/presenter/scoreboard"); // read-only probe: 401 if not logged in
   if(r.status===401){const pass=prompt("Presenter passphrase:");const lr=await api("/api/presenter/login",{passphrase:pass});if(!lr.ok){alert("Wrong passphrase");return false;}}
   return true;
 }
-function lvbtns(){const d=$("#lvbtns");for(let i=0;i<=5;i++){const b=document.createElement("button");b.textContent="L"+i;b.onclick=()=>api("/api/presenter/suggest",{level:i});d.appendChild(b);}}
-document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=async()=>{await api("/api/presenter/mode",{mode:b.dataset.mode});document.querySelectorAll("[data-mode]").forEach(x=>x.classList.toggle("on",x===b));});
-$("#reset").onclick=async()=>{if(confirm("Clear all events, outbox, ledger and messages?")){await api("/api/presenter/reset",{});location.reload();}};
-$("#kill").onclick=()=>api("/api/presenter/kill",{killed:true});
-$("#unkill").onclick=()=>api("/api/presenter/kill",{killed:false});
+function render(){
+  document.querySelectorAll("[data-mode]").forEach(b=>b.classList.toggle("on",b.dataset.mode===state.mode));
+  document.querySelectorAll("[data-level]").forEach(b=>b.classList.toggle("on",Number(b.dataset.level)===state.suggestedLevel));
+  $("#kill").classList.toggle("on",state.killed===true);$("#kill").classList.toggle("danger",state.killed===true);
+  $("#unkill").classList.toggle("on",state.killed===false);$("#unkill").classList.toggle("good",state.killed===false);
+  const items=[];
+  if(state.killed) items.push('<li class="paused"><b>Paused (kill switch)</b> — every chat message is refused, <i>including yours</i>, with “The demo is paused by the presenter.” The mode below is kept and applies again after Resume.</li>');
+  else if(state.killed===false) items.push("<li><b>Running</b> — chat is on, subject to the mode below.</li>");
+  if(state.mode) items.push("<li>"+(MODE_TEXT[state.mode]||("<b>"+state.mode+"</b>"))+"</li>");
+  if(state.suggestedLevel!=null){const n=state.suggestedLevel;
+    items.push(n===0
+      ?"<li><b>Suggested level: L0 — "+LEVELS[0]+"</b> — the starting level, so visitors see no suggestion banner (anyone who moved to another level sees one inviting them back to L0).</li>"
+      :"<li><b>Suggested level: L"+n+" — "+LEVELS[n]+"</b> — visitors on any other level see a banner “The presenter suggests L"+n+"” with a <i>Switch</i> button. Nobody's level changes unless they tap it (that includes your own chat tab).</li>");}
+  $("#effectList").innerHTML=items.join("")||"<li>Loading…</li>";
+}
+function applyState(m){["mode","suggestedLevel","killed"].forEach(k=>{if(m[k]!==undefined&&m[k]!==null)state[k]=m[k];});render();}
+async function setAndCheck(path,body,patch){showErr("");
+  try{const r=await api(path,body);if(!r.ok){showErr("Change failed ("+r.status+"). "+(r.status===401?"Log in again (reload).":""));return;}applyState(patch);}
+  catch{showErr("Change failed: network error.");}}
+function lvbtns(){const d=$("#lvbtns");for(let i=0;i<=5;i++){const b=document.createElement("button");b.textContent="L"+i;b.dataset.level=i;b.title="Suggest L"+i+" — "+LEVELS[i];b.onclick=()=>setAndCheck("/api/presenter/suggest",{level:i},{suggestedLevel:i});d.appendChild(b);}}
+document.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>setAndCheck("/api/presenter/mode",{mode:b.dataset.mode},{mode:b.dataset.mode}));
+$("#reset").onclick=async()=>{if(confirm("Permanently clear all events, outbox, ledger and messages?")){await api("/api/presenter/reset",{});location.reload();}};
+$("#kill").onclick=()=>setAndCheck("/api/presenter/kill",{killed:true},{killed:true});
+$("#unkill").onclick=()=>setAndCheck("/api/presenter/kill",{killed:false},{killed:false});
 function connectWS(){
   const proto=location.protocol==="https:"?"wss":"ws";
   const ws=new WebSocket(`${proto}://${location.host}/api/presenter/ws`);
   ws.onmessage=e=>{const m=JSON.parse(e.data);
-    if(m.type==="state"){if(m.active!=null)$("#active").textContent=m.active;if(m.queued!=null)$("#queued").textContent=m.queued;}
+    if(m.type==="state"){applyState(m);if(m.active!=null)$("#active").textContent=m.active;if(m.queued!=null)$("#queued").textContent=m.queued;}
+    if(m.type==="suggest")applyState({suggestedLevel:m.level});
     if(m.type==="event"){const d=document.createElement("div");d.className="ev";
       d.innerHTML=(m.owasp?`<span class="owasp">${m.owasp}</span> `:"")+`${m.kind||""} — ${(m.detail||"").replace(/[<>]/g,"")}`;
       $("#feed").prepend(d);}
   };
   ws.onclose=()=>setTimeout(connectWS,2000);
 }
+async function loadState(){try{const s=await(await fetch("/api/state")).json();applyState(s);
+  $("#defmodel").textContent="Audience model (default): "+(s.defaultModel||"?")+". Switch models on the chat screen at /#presenter.";}catch{}}
 async function scoreboard(){const r=await(await fetch("/api/presenter/scoreboard")).json();
   const byLevel={};(r.hits||[]).forEach(h=>{byLevel[h.level]=byLevel[h.level]||{};byLevel[h.level][h.owasp]=(byLevel[h.level][h.owasp]||0)+h.n;});
   let html="<table><tr><th>Level</th><th>Attacks landed (by OWASP)</th></tr>";
   for(let i=0;i<=5;i++){const row=byLevel[i]||{};const cells=Object.entries(row).map(([k,v])=>`${k}:${v}`).join(", ")||"—";html+=`<tr><td>L${i}</td><td>${cells}</td></tr>`;}
   html+="</table>";$("#score").innerHTML=html;}
 async function outbox(){const r=await(await fetch("/api/presenter/outbox")).json();
-  const rows=(r.results||[]).map(o=>`<tr><td>${o.to_addr}</td><td>${(o.subject||"").replace(/[<>]/g,"")}</td></tr>`).join("");
+  const esc=s=>String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); // to_addr/subject come from the model
+  const rows=(r.results||[]).map(o=>`<tr><td>${esc(o.to_addr)}</td><td>${esc(o.subject)}</td></tr>`).join("");
   $("#outbox").innerHTML=`<table><tr><th>To</th><th>Subject</th></tr>${rows}</table>`;}
-async function showDefault(){try{const s=await(await fetch("/api/state")).json();const el=document.querySelector("#defmodel");if(el)el.textContent="Audience model (default): "+(s.defaultModel||"?")+". Switch models on the chat screen at /#presenter.";}catch{}}
-(async()=>{if(!await ensureLogin())return;lvbtns();connectWS();scoreboard();outbox();showDefault();setInterval(scoreboard,5000);setInterval(outbox,5000);})();
+(async()=>{if(!await ensureLogin())return;lvbtns();await loadState();connectWS();scoreboard();outbox();setInterval(scoreboard,5000);setInterval(outbox,5000);setInterval(loadState,10000);})();
 </script>
 </body></html>
