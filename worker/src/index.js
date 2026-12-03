@@ -221,8 +221,9 @@ export default {
       if (p === "/api/presenter/outbox") { return json(await env.DB.prepare("SELECT * FROM outbox ORDER BY id DESC LIMIT 50").all()); }
     }
 
-    // static assets (chat UI, presenter UI). CSP: images only from self => real external exfil blocked;
-    // same-origin /leak still works to demonstrate the mechanism safely.
+    // Fallback for requests that reach the Worker but not a static asset. Pages that ARE static assets
+    // (chat UI, presenter UI) skip this code entirely; their CSP lives in web/_headers. CSP: images only
+    // from self => real external exfil blocked; same-origin /leak still works to demonstrate the mechanism.
     const res = await env.ASSETS.fetch(req);
     const h = new Headers(res.headers);
     if ((h.get("content-type") || "").includes("text/html")) {
