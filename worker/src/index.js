@@ -158,10 +158,11 @@ export default {
       const userText = String(body.message || "").slice(0, parseInt(env.MAX_INPUT_CHARS));
       if (!userText.trim()) return json({ error: "empty" }, { status: 400, headers: H });
       const st = await (await ctrl(env).fetch("https://do/state")).json();
-      if (st.killed) return json({ error: "The demo is paused." }, { status: 503, headers: H });
-      if (st.mode === "stage") return json({ error: "presentation_in_progress" }, { status: 423, headers: H });
-
       const presenter = await isPresenter(req, env);
+      if (st.killed) return json({ error: "The demo is paused." }, { status: 503, headers: H });
+      // Stage: only the presenter can chat; the audience waits (SPEC §7).
+      if (st.mode === "stage" && !presenter) return json({ error: "presentation_in_progress" }, { status: 423, headers: H });
+
       const acq = await ctrl(env).fetch(`https://do/acquire?presenter=${presenter ? 1 : 0}`);
       if (!acq.ok) return json({ error: "busy", queued: true }, { status: 429, headers: H });
 
