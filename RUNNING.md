@@ -91,7 +91,7 @@ There is **no code-level integration** with the chat Worker, by design. The two 
 - If you want a link from the chat UI itself (e.g. a "Get the playbook" button in `web/index.html`), add a plain `<a href="https://<playbook-domain>/">` outbound link.
 
 ### Old sign-up database
-The earlier version collected emails into a D1 database `vr_leads`. The Worker no longer uses it, but removing the binding does **not** delete the database or its rows. Count rows without reading them: `npx wrangler d1 execute vr_leads --remote --command "SELECT COUNT(*) FROM leads"`. Delete it when no longer needed: `npx wrangler d1 delete vr_leads` (irreversible).
+The earlier version collected emails into a D1 database `vr_leads`. It was deleted on 2026-12-03 (`npx wrangler d1 delete vr_leads`); nothing about participants is stored anywhere now.
 
 ### Live
 - Playbook: https://defensive-playbook.ironalloy.info/  (custom domain; workers.dev fallback: https://vr-leads.ironalloy-info.workers.dev/)
