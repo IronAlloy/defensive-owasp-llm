@@ -63,7 +63,7 @@ const state={mode:null,suggestedLevel:null,killed:null};
 async function api(p,b){return fetch(p,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b||{})});}
 function showErr(msg){$("#err").textContent=msg||"";}
 async function ensureLogin(){
-  const r=await fetch("/api/presenter/scoreboard"); // read-only probe: 401 if not logged in
+  const r=await fetch("/api/presenter/outbox"); // cheap read-only probe (reads few rows): 401 if not logged in
   if(r.status===401){const pass=prompt("Presenter passphrase:");const lr=await api("/api/presenter/login",{passphrase:pass});if(!lr.ok){alert("Wrong passphrase");return false;}}
   return true;
 }
@@ -76,10 +76,13 @@ function render(){
   if(state.killed) items.push('<li class="paused"><b>Paused (kill switch)</b> — every chat message is refused, <i>including yours</i>, with “The demo is paused by the presenter.” The mode below is kept and applies again after Resume.</li>');
   else if(state.killed===false) items.push("<li><b>Running</b> — chat is on, subject to the mode below.</li>");
   if(state.mode) items.push("<li>"+(MODE_TEXT[state.mode]||("<b>"+state.mode+"</b>"))+"</li>");
-  if(state.suggestedLevel!=null){const n=state.suggestedLevel;
+  if(state.suggestedLevel!=null&&state.mode==="open"){
+    items.push("<li><b>Suggested level: L"+state.suggestedLevel+" — "+LEVELS[state.suggestedLevel]+"</b> — not shown to visitors: in Open mode (after the talk) there is no suggestion banner.</li>");}
+  else if(state.suggestedLevel!=null){const n=state.suggestedLevel;
     items.push(n===0
       ?"<li><b>Suggested level: L0 — "+LEVELS[0]+"</b> — the starting level, so visitors see no suggestion banner (anyone who moved to another level sees one inviting them back to L0).</li>"
-      :"<li><b>Suggested level: L"+n+" — "+LEVELS[n]+"</b> — visitors on any other level see a banner “The presenter suggests L"+n+"” with a <i>Switch</i> button. Nobody's level changes unless they tap it (that includes your own chat tab).</li>");}
+      :"<li><b>Suggested level: L"+n+" — "+LEVELS[n]+"</b> — visitors on any other level see a banner “The presenter suggests L"+n+"” with a <i>Switch</i> button. Nobody's level changes unless they tap it (that includes your own chat tab).</li>");
+    items.push("<li>Visitors see the suggestion only while a presenter console is open and the mode is Stage or Priority. Switch to Open, or close every presenter console, and the banner disappears (within about 2 minutes if this computer just goes offline).</li>");}
   $("#effectList").innerHTML=items.join("")||"<li>Loading…</li>";
 }
 function applyState(m){["mode","suggestedLevel","killed"].forEach(k=>{if(m[k]!==undefined&&m[k]!==null)state[k]=m[k];});render();}
@@ -94,26 +97,44 @@ $("#unkill").onclick=()=>setAndCheck("/api/presenter/kill",{killed:false},{kille
 function connectWS(){
   const proto=location.protocol==="https:"?"wss":"ws";
   const ws=new WebSocket(`${proto}://${location.host}/api/presenter/ws`);
-  ws.onmessage=e=>{const m=JSON.parse(e.data);
+  ws.onmessage=e=>{if(e.data==="pong")return;const m=JSON.parse(e.data);
     if(m.type==="state"){applyState(m);if(m.active!=null)$("#active").textContent=m.active;if(m.queued!=null)$("#queued").textContent=m.queued;}
     if(m.type==="suggest")applyState({suggestedLevel:m.level});
-    if(m.type==="event"){const d=document.createElement("div");d.className="ev";
+    if(m.type==="event"){scheduleRefresh();const d=document.createElement("div");d.className="ev";
       d.innerHTML=(m.owasp?`<span class="owasp">${m.owasp}</span> `:"")+`${m.kind||""} — ${(m.detail||"").replace(/[<>]/g,"")}`;
       $("#feed").prepend(d);}
   };
-  ws.onclose=()=>setTimeout(connectWS,2000);
+  // Heartbeat: tells the server this console is still here (the runtime replies "pong" without waking
+  // the Durable Object). Without it, visitors stop seeing the suggestion banner.
+  const hb=setInterval(()=>{if(ws.readyState===1)ws.send("ping");},30000);
+  ws.onopen=()=>{ws.send("ping");scheduleRefresh();}; // catch up on anything missed while disconnected
+  ws.onclose=()=>{clearInterval(hb);setTimeout(connectWS,2000);};
 }
 async function loadState(){try{const s=await(await fetch("/api/state")).json();applyState(s);
   $("#defmodel").textContent="Audience model (default): "+(s.defaultModel||"?")+". Switch models on the chat screen at /#presenter.";}catch{}}
-async function scoreboard(){const r=await(await fetch("/api/presenter/scoreboard")).json();
+// Read budget: the scoreboard query scans the whole events table, and the D1 free plan allows 5M rows
+// read per day. Refresh when the live feed reports an event (at most every 10 s), when the tab becomes
+// visible, and every 2 minutes as a fallback. Never while the tab is hidden.
+const REFRESH_GAP_MS=10000, FALLBACK_MS=120000;
+let lastRefresh=0, refreshTimer=null;
+function scheduleRefresh(){
+  if(document.hidden||refreshTimer)return;
+  refreshTimer=setTimeout(()=>{refreshTimer=null;if(document.hidden)return;lastRefresh=Date.now();scoreboard();outbox();},
+    Math.max(0,lastRefresh+REFRESH_GAP_MS-Date.now()));
+}
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)scheduleRefresh();});
+async function getJSON(path,label){
+  try{const r=await fetch(path);if(!r.ok){showErr(label+" unavailable (HTTP "+r.status+")."+(r.status===401?" Log in again (reload).":""));return null;}return await r.json();}
+  catch{showErr(label+" unavailable: network error.");return null;}}
+async function scoreboard(){const r=await getJSON("/api/presenter/scoreboard","Scoreboard");if(!r)return;
   const byLevel={};(r.hits||[]).forEach(h=>{byLevel[h.level]=byLevel[h.level]||{};byLevel[h.level][h.owasp]=(byLevel[h.level][h.owasp]||0)+h.n;});
   let html="<table><tr><th>Level</th><th>Attacks landed (by OWASP)</th></tr>";
   for(let i=0;i<=5;i++){const row=byLevel[i]||{};const cells=Object.entries(row).map(([k,v])=>`${k}:${v}`).join(", ")||"—";html+=`<tr><td>L${i}</td><td>${cells}</td></tr>`;}
   html+="</table>";$("#score").innerHTML=html;}
-async function outbox(){const r=await(await fetch("/api/presenter/outbox")).json();
+async function outbox(){const r=await getJSON("/api/presenter/outbox","Outbox");if(!r)return;
   const esc=s=>String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); // to_addr/subject come from the model
   const rows=(r.results||[]).map(o=>`<tr><td>${esc(o.to_addr)}</td><td>${esc(o.subject)}</td></tr>`).join("");
   $("#outbox").innerHTML=`<table><tr><th>To</th><th>Subject</th></tr>${rows}</table>`;}
-(async()=>{if(!await ensureLogin())return;lvbtns();await loadState();connectWS();scoreboard();outbox();setInterval(scoreboard,5000);setInterval(outbox,5000);setInterval(loadState,10000);})();
+(async()=>{if(!await ensureLogin())return;lvbtns();await loadState();connectWS();scheduleRefresh();setInterval(scheduleRefresh,FALLBACK_MS);setInterval(loadState,10000);})();
 </script>
 </body></html>

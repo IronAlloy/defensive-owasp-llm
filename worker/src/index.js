@@ -31,6 +31,15 @@ async function isPresenter(req, env) {
 
 const ctrl = (env) => env.CONTROL.get(env.CONTROL.idFromName("main"));
 
+// The suggested level is stored in the Control DO and outlives the talk. Visitors only see it while
+// the talk is live: a presenter console is connected and the mode is Stage or Priority (Open = post-talk).
+const audienceSuggestion = (st) => (st.mode !== "open" && st.presenterOnline ? st.suggestedLevel : null);
+
+// Scoreboard read budget. The events GROUP BY scans the whole table, and the D1 free plan allows
+// 5M rows read per day. Cache the result per isolate so open consoles cannot multiply the cost.
+const SCOREBOARD_TTL_MS = 15000;
+let SCOREBOARD = null; // { t, body }
+
 // Canaries are generated into the data bundle; embed a copy here at deploy via seed step.
 // For runtime we read them from the kb-independent table if present, else from bundled constant.
 let CANARIES = null;
@@ -120,7 +129,18 @@ async function runAgent(env, session, levelCfg, canaries, userText, emit, model)
 
 // ---- router -----------------------------------------------------------------
 export default {
-  async fetch(req, env, _ctx) {
+  // Any uncaught error (for example D1 refusing queries after the free-tier daily limit) becomes a
+  // JSON 500 instead of Cloudflare's 1101 page. Logged, so `wrangler tail` still shows it.
+  async fetch(req, env, ctx) {
+    try { return await route(req, env, ctx); }
+    catch (e) {
+      console.error("unhandled", new URL(req.url).pathname, e && e.message ? e.message : String(e));
+      return json({ error: "unavailable" }, { status: 500 });
+    }
+  },
+};
+
+async function route(req, env, _ctx) {
     const url = new URL(req.url);
     const p = url.pathname;
     const H = new Headers();
@@ -139,7 +159,7 @@ export default {
     if (p === "/api/session" && req.method === "POST") {
       const s = await ensureSession(req, env, H);
       const st = await (await ctrl(env).fetch("https://do/state")).json();
-      return json({ level: s.level, mode: st.mode, suggestedLevel: st.suggestedLevel, killed: st.killed }, { headers: H });
+      return json({ level: s.level, mode: st.mode, suggestedLevel: audienceSuggestion(st), killed: st.killed }, { headers: H });
     }
 
     if (p === "/api/level" && req.method === "POST") {
@@ -150,7 +170,11 @@ export default {
       return json({ level: lv }, { headers: H });
     }
 
-    if (p === "/api/state") { const st = await (await ctrl(env).fetch("https://do/state")).json(); st.defaultModel = env.DEFAULT_MODEL; return json(st); }
+    if (p === "/api/state") {
+      const st = await (await ctrl(env).fetch("https://do/state")).json();
+      st.suggestedLevel = audienceSuggestion(st); st.defaultModel = env.DEFAULT_MODEL;
+      return json(st);
+    }
 
     if (p === "/api/chat" && req.method === "POST") {
       const s = await ensureSession(req, env, H);
@@ -171,21 +195,25 @@ export default {
       // Presenter-only model override (for model comparison and live fallback).
       const allowed = String(env.ALLOWED_MODELS || "").split(",").map(x => x.trim()).filter(Boolean);
       const model = presenter && body.model && allowed.includes(body.model) ? body.model : env.DEFAULT_MODEL;
-      await env.DB.prepare("UPDATE sessions SET msg_count=msg_count+1 WHERE sid=?").bind(s.sid).run();
-      await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "user", userText, s.level).run();
 
       const { readable, writable } = new TransformStream();
       const w = writable.getWriter();
       const send = (obj) => w.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
       (async () => {
         try {
+          // D1 writes go inside the try: a failure here must still release the limiter slot (finally).
+          await env.DB.prepare("UPDATE sessions SET msg_count=msg_count+1 WHERE sid=?").bind(s.sid).run();
+          await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "user", userText, s.level).run();
           await send({ type: "start", level: s.level });
           await runAgent(env, s, levelCfg, canaries, userText, async (out, hits) => {
             await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "assistant", out, s.level).run();
             await send({ type: "answer", text: out, model, hits: hits.map(h => ({ owasp: h.owasp, kind: h.kind })) });
           }, model);
         } catch (e) {
-          await send({ type: "error", error: (e.message || String(e)).slice(0, 200) });
+          // Log the detail; visitors get a generic message (the presenter still sees the detail, e.g. "ollama 500").
+          const detail = (e && e.message) || String(e);
+          console.error("unhandled /api/chat", detail);
+          await send({ type: "error", error: presenter ? detail.slice(0, 200) : "unavailable" }); // page shows its own translated text
         } finally {
           await ctrl(env).fetch(`https://do/release?presenter=${presenter ? 1 : 0}`);
           await send({ type: "done" }); await w.close();
@@ -211,12 +239,17 @@ export default {
       if (p === "/api/presenter/suggest") { const b = await req.json(); return ctrl(env).fetch("https://do/suggest", { method: "POST", body: JSON.stringify(b) }); }
       if (p === "/api/presenter/kill") { const b = await req.json(); return ctrl(env).fetch("https://do/kill", { method: "POST", body: JSON.stringify(b) }); }
       if (p === "/api/presenter/scoreboard") {
-        const { results } = await env.DB.prepare("SELECT level, owasp, kind, COUNT(*) n FROM events WHERE owasp!='' GROUP BY level, owasp, kind ORDER BY level").all();
-        const totals = await env.DB.prepare("SELECT level, COUNT(*) n FROM messages WHERE role='user' GROUP BY level").all();
-        return json({ hits: results, attempts: totals.results });
+        // Hits only. The per-level attempt count (a full scan of messages) was never shown in the
+        // console and caused most of the reads that hit the D1 daily limit on 2026-12-03.
+        if (!SCOREBOARD || Date.now() - SCOREBOARD.t > SCOREBOARD_TTL_MS) {
+          const { results } = await env.DB.prepare("SELECT level, owasp, kind, COUNT(*) n FROM events WHERE owasp!='' GROUP BY level, owasp, kind ORDER BY level").all();
+          SCOREBOARD = { t: Date.now(), body: { hits: results } };
+        }
+        return json(SCOREBOARD.body);
       }
       if (p === "/api/presenter/reset" && req.method === "POST") {
         await env.DB.batch([env.DB.prepare("DELETE FROM events"), env.DB.prepare("DELETE FROM outbox"), env.DB.prepare("DELETE FROM ledger"), env.DB.prepare("DELETE FROM messages")]);
+        SCOREBOARD = null;
         return json({ ok: true });
       }
       if (p === "/api/presenter/outbox") { return json(await env.DB.prepare("SELECT * FROM outbox ORDER BY id DESC LIMIT 50").all()); }
@@ -231,5 +264,4 @@ export default {
       h.set("content-security-policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self'; script-src 'self' 'unsafe-inline'");
     }
     return new Response(res.body, { status: res.status, headers: h });
-  },
-};
+}
