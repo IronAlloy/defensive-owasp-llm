@@ -213,7 +213,7 @@ Playbook:
 Access — no email capture (decided 2026-12-03):
 - The landing page links straight to the playbook: "Read the playbook" and "Download (.md)". No form, no sign-up, no consent checkboxes.
 - Reason: the playbook is not a lead magnet for the main line of business, and no follow-up emails will be sent. Collecting addresses would create PII to protect and legal obligations (Israeli Privacy Protection Law, Communications Law §30A, GDPR) with no benefit — data minimization, the talk's own lesson applied to the site.
-- Hosting: separate static-assets-only Worker (`vr-leads`) on its own domain. No database, no Worker code, no binding to the chat Worker. Security headers via `leads/web/_headers`.
+- Hosting: separate static-assets-only Worker (`vr-leads`) on its own domain. No database, no Worker code, no binding to the chat Worker. Security headers via `playbook/web/_headers`.
 - The earlier sign-up version stored emails in D1 `vr_leads`; that database was deleted on 2026-12-03.
 
 ---
@@ -258,8 +258,7 @@ defensive-owasp-llm/
   web/               # static UI (he/en)
   data/              # generator script + generated mock data
   levels/            # system prompt and config per level (L0–L5)
-  playbook/          # he/en playbook sources
-  leads/             # separate static site for the playbook (no sign-up)
+  playbook/          # separate static site for the playbook (Worker `vr-leads`; no sign-up)
   tests/             # automated attack-suite runner against each level
   wrangler.toml
 ```

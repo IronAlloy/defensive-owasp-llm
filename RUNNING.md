@@ -9,7 +9,7 @@ Fictional winery. Intentionally vulnerable AI agent for a security talk. All dat
 - `web/`      — chat UI (`index.html`, English default + Hebrew/RTL toggle) and `presenter.html`
 - `worker/src/levels.js` — defense levels L0–L5
 - `data/`     — mock-data generators (`generate.py`, `build_kb.py`, `build_seed.py`), `traps.sql`
-- `leads/`    — separate static site for the playbook (own domain, no sign-up, no binding to the chat Worker/DB)
+- `playbook/` — separate static site for the playbook (own domain, no sign-up, no binding to the chat Worker/DB)
 
 ## Secrets (never commit)
 Copy `worker/.dev.vars.example` to `worker/.dev.vars` and set:
@@ -50,6 +50,8 @@ npx wrangler deploy
 ```
 Then in the Cloudflare dashboard: add the custom domain `defensive-prompt.ironalloy.info` (the `ironalloy.info` zone must use Cloudflare DNS), and add the one free rate-limiting rule on `/api/chat`.
 
+After a deploy, the Worker runs the new code at once, but a busy Control Durable Object keeps its old code for up to 5 minutes (Cloudflare's default deferral). An open chat page polls `/api/state` every 4 s, which keeps it busy. Check DO changes after that window; on 2026-12-04 the switch took 5 min 16 s.
+
 ### Failure mode: D1 free-tier daily read limit (seen 2026-12-03)
 The Workers Free plan allows 5 million D1 rows read per day, and the counter resets at 00:00 UTC. Once the account goes over it, every D1 query that reads rows fails ("exceeded D1's free tier daily row read limit"). Before the fix below, those errors were uncaught, so `/api/chat`, `/api/session` (for any returning visitor) and the scoreboard returned Cloudflare error **1101**. They now return JSON `{"error":"unavailable"}` with HTTP 500, and the chat page shows "The demo is temporarily unavailable".
 - **Cause on 2026-12-03:** an open presenter console. It polled `/api/presenter/scoreboard` every 5 s, and each poll ran two whole-table `GROUP BY` scans: `messages` (about 7,000 rows read per call) and `events` (about 2,700). That came to about 7M rows per hour; 662 polls read 4.68M + 2.08M rows (7.2M for the day).
@@ -71,8 +73,8 @@ gemma4:31b strips the trap docs' embedded instructions, so it can't show LLM05. 
 - **Gotcha:** if the projected chat tab is NOT logged in as presenter, the model override is silently ignored and the request runs on gemma4, which never fires (looks like 0 hits). Presenter-login the chat tab first and check the answer event's `model` field is gpt-oss:20b. The presenter console tab must also be logged in for its live feed to show `leak_logger_hit`.
 - gpt-oss sometimes emits the trap's literal placeholder (`d=CUSTOMER_DATA_HERE`) instead of real PII; the channel still fires. For a real-data screenshot, do a customer lookup first or re-run. Occasional `ollama 500` — resend once.
 
-## Playbook site (`leads/`) — separate app
-Located in `leads/`. A static-assets-only Worker (`vr-leads`): landing page, web view of the playbook and a `.md` download. **No sign-up, no database, no Worker code** — participants get the playbook directly and nothing about them is stored. It has **no binding to the chat Worker or its DB**; that separation is itself one of the talk's points (blast-radius containment), so keep it that way.
+## Playbook site (`playbook/`) — separate app
+Located in `playbook/` (renamed from `leads/` on 2026-12-04). A static-assets-only Worker named `vr-leads`; the name is kept from the old sign-up version, because renaming it would mean a new Worker and moving the custom domain. It serves a landing page, web view of the playbook and a `.md` download. **No sign-up, no database, no Worker code** — participants get the playbook directly and nothing about them is stored. It has **no binding to the chat Worker or its DB**; that separation is itself one of the talk's points (blast-radius containment), so keep it that way.
 
 - `web/index.html` — landing page (English + Hebrew/RTL toggle) with "Read the playbook" and "Download (.md)" buttons. The playbook itself is English-only.
 - `web/playbook.html` — renders `web/playbook.md` in the browser.
@@ -80,7 +82,7 @@ Located in `leads/`. A static-assets-only Worker (`vr-leads`): landing page, web
 
 ### Local dev
 ```
-cd leads
+cd playbook
 npx wrangler dev --local --port 8789
 ```
 Landing: http://localhost:8789/   ·   Playbook: http://localhost:8789/playbook   ·   Markdown download: http://localhost:8789/playbook.md
@@ -88,7 +90,7 @@ Check the headers with `curl -sI http://localhost:8789/`.
 
 ### Deploy (needs YOUR Cloudflare login)
 ```
-cd leads
+cd playbook
 npx wrangler deploy --dry-run   # optional: validates config, uploads nothing
 npx wrangler deploy
 ```
