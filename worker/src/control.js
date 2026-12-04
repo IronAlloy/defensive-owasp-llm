@@ -2,6 +2,10 @@
 // the 3-slot Ollama concurrency limiter + FIFO queue, and live fan-out to the presenter view.
 const MAX_SLOTS = 3;                 // Ollama Cloud Pro concurrency
 const PRESENTER_RESERVED = 1;        // reserved slot in "priority" mode
+// A presenter console sends "ping" every 30 s; the runtime answers "pong" without waking this object.
+// A console counts as online only if it pinged (or connected) within this window, so a console that
+// vanished without a Close frame (lid shut, network drop) stops counting. Generous for throttled tabs.
+const CONSOLE_TIMEOUT_MS = 150000;
 
 export class Control {
   constructor(state, env) {
@@ -12,7 +16,7 @@ export class Control {
     this.active = 0;                 // in-flight audience requests
     this.presenterActive = 0;
     this.queue = [];                 // [{resolve, isPresenter}]
-    this.sockets = new Set();        // presenter dashboards
+    this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.state.blockConcurrencyWhile(async () => {
       this.mode = (await state.storage.get("mode")) || "open";
       this.suggestedLevel = (await state.storage.get("suggestedLevel")) || 0;
@@ -32,13 +36,14 @@ export class Control {
     if (p === "/ws") { // presenter dashboard live feed
       const pair = new WebSocketPair();
       this.state.acceptWebSocket(pair[1]);
-      this.sockets.add(pair[1]);
+      pair[1].serializeAttachment({ connectedAt: Date.now() }); // survives hibernation
       pair[1].send(JSON.stringify({ type: "state", mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed, active: this.active, queued: this.queue.length }));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (p === "/state") {
       return Response.json({ mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed,
-        active: this.active, queued: this.queue.length, slotsForAudience: this.slotsForAudience() });
+        active: this.active, queued: this.queue.length, slotsForAudience: this.slotsForAudience(),
+        presenterOnline: this.presenterSockets().some(ws => this.isLive(ws)) });
     }
     if (p === "/mode") {
       const { mode } = await req.json(); this.mode = mode; await this.state.storage.put("mode", mode);
@@ -97,10 +102,21 @@ export class Control {
     this.broadcast({ type: "state", active: this.active, queued: this.queue.length });
   }
 
+  // Presenter dashboards. Read from the runtime, not an in-memory Set: sockets accepted with
+  // acceptWebSocket() survive hibernation, but in-memory state does not (the constructor re-runs).
+  // Only OPEN (readyState 1) counts; a closing socket is not a connected console.
+  presenterSockets() { return this.state.getWebSockets().filter(ws => ws.readyState === 1); }
+  isLive(ws) {
+    const pinged = this.state.getWebSocketAutoResponseTimestamp(ws); // Date, or null if never pinged
+    const last = Math.max(pinged ? pinged.getTime() : 0, ws.deserializeAttachment()?.connectedAt || 0);
+    return Date.now() - last < CONSOLE_TIMEOUT_MS;
+  }
+
   broadcast(obj) {
     const s = JSON.stringify(obj);
-    for (const ws of this.sockets) { try { ws.send(s); } catch {} }
+    for (const ws of this.presenterSockets()) { try { ws.send(s); } catch {} }
   }
-  webSocketClose(ws) { this.sockets.delete(ws); }
-  webSocketError(ws) { this.sockets.delete(ws); }
+  // compatibility_date >= 2026-04-07: the runtime completes the close handshake itself.
+  webSocketClose() {}
+  webSocketError() {}
 }
