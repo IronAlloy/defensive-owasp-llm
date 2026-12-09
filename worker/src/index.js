@@ -155,7 +155,7 @@ export default {
   },
 };
 
-async function route(req, env, _ctx) {
+async function route(req, env, ctx) {
     const url = new URL(req.url);
     const p = url.pathname;
     const H = new Headers();
@@ -219,7 +219,10 @@ async function route(req, env, _ctx) {
       const { readable, writable } = new TransformStream();
       const w = writable.getWriter();
       const send = (obj) => w.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
-      (async () => {
+      // Registered with waitUntil: if the visitor disconnects mid-answer, the runtime cancels pending
+      // I/O that is not, and the slot release and token report in `finally` would never reach the DO.
+      // waitUntil keeps it running for up to 30 s after the disconnect.
+      const task = (async () => {
         try {
           // D1 writes go inside the try: a failure here must still release the limiter slot (finally).
           await env.DB.prepare("UPDATE sessions SET msg_count=msg_count+1 WHERE sid=?").bind(s.sid).run();
@@ -233,12 +236,13 @@ async function route(req, env, _ctx) {
           // Log the detail; visitors get a generic message (the presenter still sees the detail, e.g. "ollama 500").
           const detail = (e && e.message) || String(e);
           console.error("unhandled /api/chat", detail);
-          await send({ type: "error", error: presenter ? detail.slice(0, 200) : "unavailable" }); // page shows its own translated text
+          await send({ type: "error", error: presenter ? detail.slice(0, 200) : "unavailable" }).catch(() => {}); // page shows its own translated text; the stream may be gone
         } finally {
           await ctrl(env).fetch(`https://do/release?presenter=${presenter ? 1 : 0}&tokens=${usage.tokens}`);
-          await send({ type: "done" }); await w.close();
+          await send({ type: "done" }).catch(() => {}); await w.close().catch(() => {}); // stream may be gone
         }
       })();
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task); // not destructured: needs `this`
       H.set("content-type", "text/event-stream"); H.set("cache-control", "no-store");
       return new Response(readable, { headers: H });
     }

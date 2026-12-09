@@ -294,3 +294,21 @@ test("Control resets the token count on a new UTC day, even before any new chat"
   await doFetch(c, "/release?presenter=0&tokens=10");
   assert.equal((await (await doFetch(c, "/state")).json()).tokensToday, 10);
 });
+
+test("/api/chat registers its work with waitUntil, so a visitor who disconnects still releases the slot and reports tokens", async () => {
+  const restore = stubOllama([{ message: { content: "Hello" }, prompt_eval_count: 100, eval_count: 20 }]);
+  try {
+    const worker = await loadWorker();
+    const control = makeControl({ mode: "open", killed: false });
+    const pending = [];
+    const ctx = { waitUntil(p) { assert.equal(this, ctx); pending.push(p); } };
+    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), makeEnv({ db: sessionDB(), control }), ctx);
+    const reader = r.body.getReader();
+    await reader.read();   // the "start" event: the model call runs next
+    await reader.cancel(); // the visitor closes the tab before the answer arrives
+    assert.equal(pending.length, 1);
+    await pending[0];      // settles without throwing
+    assert.equal(control.counts.release, 1);
+    assert.deepEqual(control.counts.releaseTokens, [120]);
+  } finally { restore(); }
+});
