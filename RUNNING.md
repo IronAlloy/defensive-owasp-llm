@@ -59,6 +59,26 @@ The Workers Free plan allows 5 million D1 rows read per day, and the counter res
 - **Still good practice:** close presenter tabs you are not using. A console tab opened before the fix was deployed keeps the old 5 s polling until you reload it, although the server cache now limits its cost. Workers Paid removes the daily limit (it includes 25 billion rows read per month).
 - **Diagnose:** caught errors are logged as `unhandled <path> <message>`, so the invocation itself is not marked as an error. Run `npx wrangler tail vespera-ridge-demo --format json > tail.jsonl`, without `--status error`. The output includes cookies, so read only the log lines: `jq -c '.logs[]?.message' tail.jsonl | grep unhandled`. To see which queries read the most rows, query the GraphQL `d1QueriesAdaptiveGroups` dataset ordered by `sum_rowsRead`.
 
+### Capacity for a hands-on session (checked 2026-12-09)
+On Workers Free, the request limits run out before D1 does. Each open chat tab polls `/api/state` every 4 s, about 900 requests an hour. Every poll is one Worker request and one Durable Object request. Free allows 100,000 of each per day, and the count resets at 00:00 UTC. So 100 participants with the page open for 1.5 hours make about 135,000 polls, which is over the limit. When the Worker limit is hit, Cloudflare returns error 1027.
+- **Before a hands-on:** upgrade to Workers Paid ($5/month minimum) at Dashboard → **Workers plans** (`https://dash.cloudflare.com/?to=/:account/workers/plans`). This one plan covers Workers, Durable Objects and D1, and it removes the daily caps. No code or config changes are needed.
+- **Daily token budget** (`DAILY_TOKEN_BUDGET` in `worker/wrangler.toml`, enforced since 2026-12-09). The Control Durable Object counts model tokens per UTC day (Ollama's `prompt_eval_count + eval_count` for every model call, estimated from text length if a response lacks them). Once the count reaches the budget, audience chat is refused with "The demo reached its daily usage limit and closed itself. It reopens at 00:00 UTC." The presenter can still chat, and those tokens are counted too. The presenter console's "In effect now" card shows tokens used against the budget. The Worker reads the budget, not the DO, so a changed value works as soon as you deploy. Unset or `0` means no cap. 8,000,000 is an untested guess: before a hands-on session, check the console after a rehearsal and size the budget from real use.
+
+### What visitors see when the chat stops
+The chat page shows a banner above the chat and a reply in the message bubble. Both are in English and Hebrew.
+
+| Cause | Message |
+|---|---|
+| Kill switch | "The demo is paused by the presenter." (banner appears within 4 s) |
+| Daily token budget reached | "The demo reached its daily usage limit and closed itself. It reopens at 00:00 UTC." (banner within 4 s) |
+| Stage mode | "The presenter is running a live demo…" |
+| All slots busy for 25 s | "Busy — you're in the queue, resend in a moment." |
+| A Cloudflare 429 page (rate-limiting rule, possibly error 1027) | "Too many requests right now. Wait a few seconds and try again." |
+| Server error, D1 limit, Ollama failure, other Cloudflare error pages | "The demo is temporarily unavailable. Please try again in a few minutes." |
+| The visitor's connection drops | "Connection problem. Check your internet connection and try again." |
+
+The page branches on the JSON `error` key (`paused`, `budget`, `presentation_in_progress`, `busy`), not on the HTTP status, because Cloudflare's own error pages are HTML and reuse 429 and 5xx. A connection or server problem shows in the banner after two failed status checks, and it takes priority over an older paused or budget state.
+
 ### Suggestion banner ("The presenter suggests L…")
 The suggested level is stored in the Control Durable Object and stays there after the talk. Visitors see the banner only while the talk is live: the mode is Stage or Priority, **and** a presenter console is connected. The console sends a heartbeat every 30 s, and a console counts as gone after 150 s without one (lid shut, network drop). Switch to **Open** at the end of the talk, as the SPEC's run-of-show does, and the banner disappears at once. A presenter console opened before this change sends no heartbeat, so reload it after deploying.
 

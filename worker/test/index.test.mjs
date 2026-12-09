@@ -32,13 +32,13 @@ function makeDB({ fail = () => false, first = () => null, all = () => [] } = {})
 
 // Stub Control DO binding; counts limiter acquire/release calls.
 function makeControl(state) {
-  const counts = { acquire: 0, release: 0 };
+  const counts = { acquire: 0, release: 0, releaseTokens: [] };
   const stub = {
     async fetch(url) {
-      const p = new URL(url).pathname;
+      const u = new URL(url); const p = u.pathname;
       if (p === "/state") return Response.json({ active: 0, queued: 0, ...state });
       if (p === "/acquire") { counts.acquire++; return Response.json({ ok: true }); }
-      if (p === "/release") { counts.release++; return Response.json({ ok: true }); }
+      if (p === "/release") { counts.release++; counts.releaseTokens.push(Number(u.searchParams.get("tokens"))); return Response.json({ ok: true }); }
       return Response.json({ ok: true });
     },
   };
@@ -175,4 +175,122 @@ test("visitors get a generic chat error, not the raw D1 message", async () => {
   assert.match(text, /"type":"error"/);
   assert.doesNotMatch(text, /D1_ERROR/);
   assert.match(text, /"error":"unavailable"/);
+});
+
+// ---- daily token budget (SPEC §6.1) -------------------------------------------
+const sessionDB = (extra = {}) => makeDB({ first: (sql) => (sql.startsWith("SELECT * FROM sessions") ? { sid: "abc", level: 0 } : null), ...extra });
+
+test("a visitor is refused with error 'budget' once today's tokens reach the budget, without taking a slot", async () => {
+  const worker = await loadWorker();
+  const control = makeControl({ mode: "open", killed: false, tokensToday: 5000 });
+  const env = { ...makeEnv({ db: sessionDB(), control }), DAILY_TOKEN_BUDGET: "5000" };
+  const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), env, {});
+  assert.equal(r.status, 503);
+  assert.equal((await r.json()).error, "budget");
+  assert.equal(control.counts.acquire, 0);
+});
+
+test("the presenter can still chat after the budget is reached", async () => {
+  const worker = await loadWorker();
+  const control = makeControl({ mode: "open", killed: false, tokensToday: 5000 });
+  const env = { ...makeEnv({ db: sessionDB({ fail: (sql) => sql.startsWith("UPDATE sessions SET msg_count") }), control }), DAILY_TOKEN_BUDGET: "5000" };
+  const r = await worker.fetch(post("/api/chat", { message: "hi" }, `vr_sid=abc; ${await presenterCookieFor(PASS)}`), env, {});
+  await r.text();
+  assert.equal(control.counts.acquire, 1);
+});
+
+test("no budget is enforced when DAILY_TOKEN_BUDGET is unset or not a number", async () => {
+  for (const DAILY_TOKEN_BUDGET of [undefined, "", "abc", "0"]) {
+    const worker = await loadWorker();
+    const control = makeControl({ mode: "open", killed: false, tokensToday: 10 ** 9 });
+    const env = { ...makeEnv({ db: sessionDB({ fail: (sql) => sql.startsWith("UPDATE sessions SET msg_count") }), control }), DAILY_TOKEN_BUDGET };
+    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), env, {});
+    await r.text();
+    assert.equal(control.counts.acquire, 1, `budget ${DAILY_TOKEN_BUDGET}`);
+  }
+});
+
+test("/api/state tells the page when the budget is reached; a DO without a token count reads as 0", async () => {
+  const worker = await loadWorker();
+  const st = async (ctl, b) => (await worker.fetch(new Request("https://x/api/state"),
+    { ...makeEnv({ db: makeDB(), control: makeControl(ctl) }), DAILY_TOKEN_BUDGET: b }, {})).json();
+  assert.equal((await st({ mode: "open", tokensToday: 7 }, "7")).budgetReached, true);
+  assert.equal((await st({ mode: "open", tokensToday: 6 }, "7")).budgetReached, false);
+  const old = await st({ mode: "open" }, "7");
+  assert.equal(old.budgetReached, false); assert.equal(old.tokensToday, 0); assert.equal(old.tokenBudget, 7);
+});
+
+// Stub Ollama: each call returns the next canned response.
+function stubOllama(responses) {
+  const real = globalThis.fetch; let i = 0;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://ollama.com/")) { const x = responses[Math.min(i++, responses.length - 1)]; return x instanceof Response ? x : Response.json(x); }
+    return real(url, init);
+  };
+  return () => { globalThis.fetch = real; };
+}
+
+test("tokens used by the model are reported when the slot is released", async () => {
+  const restore = stubOllama([{ message: { content: "Hello" }, prompt_eval_count: 100, eval_count: 20 }]);
+  try {
+    const worker = await loadWorker();
+    const control = makeControl({ mode: "open", killed: false });
+    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), { ...makeEnv({ db: sessionDB(), control }), DAILY_TOKEN_BUDGET: "1000" }, {});
+    assert.match(await r.text(), /"type":"answer"/);
+    assert.deepEqual(control.counts.releaseTokens, [120]);
+  } finally { restore(); }
+});
+
+test("tokens are still reported when the chat fails after the model call", async () => {
+  const restore = stubOllama([{ message: { content: "Hello" }, prompt_eval_count: 100, eval_count: 20 }]);
+  try {
+    const worker = await loadWorker();
+    const control = makeControl({ mode: "open", killed: false });
+    let inserts = 0; // the 2nd message insert (the assistant's answer) fails
+    const db = sessionDB({ fail: (sql) => sql.startsWith("INSERT INTO messages") && ++inserts === 2 });
+    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), makeEnv({ db, control }), {});
+    assert.match(await r.text(), /"type":"error"/);
+    assert.deepEqual(control.counts.releaseTokens, [120]);
+  } finally { restore(); }
+});
+
+test("a model response without token counts is estimated, not counted as 0", async () => {
+  const restore = stubOllama([{ message: { content: "Hello" } }]);
+  try {
+    const worker = await loadWorker();
+    const control = makeControl({ mode: "open", killed: false });
+    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), makeEnv({ db: sessionDB(), control }), {});
+    await r.text();
+    assert.ok(control.counts.releaseTokens[0] > 0);
+  } finally { restore(); }
+});
+
+// Control DO with a working storage map (persists across instances, like Durable Object storage).
+function makeStore() {
+  const m = new Map();
+  return { storage: { get: async (k) => m.get(k), put: async (k, v) => { m.set(k, v); } }, blockConcurrencyWhile: (fn) => fn(),
+    acceptWebSocket: () => {}, getWebSockets: () => [], setWebSocketAutoResponse() {}, getWebSocketAutoResponseTimestamp: () => null };
+}
+const doFetch = (ctl, path) => ctl.fetch(new Request(`https://do${path}`));
+
+test("Control adds released tokens and keeps them across a fresh instance (eviction, deploy)", async () => {
+  const store = makeStore();
+  const a = new Control(store, {});
+  await new Promise((r) => setTimeout(r, 0)); // the runtime's blockConcurrencyWhile holds requests until the reads finish
+  await doFetch(a, "/release?presenter=0&tokens=300");
+  await doFetch(a, "/release?presenter=1&tokens=200");
+  assert.equal((await (await doFetch(a, "/state")).json()).tokensToday, 500);
+  const b = new Control(store, {});
+  await new Promise((r) => setTimeout(r, 0)); // let the constructor's storage reads finish
+  assert.equal((await (await doFetch(b, "/state")).json()).tokensToday, 500);
+});
+
+test("Control resets the token count on a new UTC day, even before any new chat", async () => {
+  const store = makeStore();
+  await store.storage.put("tokens", { day: "2000-01-01", used: 999999 });
+  const c = new Control(store, {});
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal((await (await doFetch(c, "/state")).json()).tokensToday, 0);
+  await doFetch(c, "/release?presenter=0&tokens=10");
+  assert.equal((await (await doFetch(c, "/state")).json()).tokensToday, 10);
 });
