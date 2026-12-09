@@ -59,7 +59,7 @@ const MODE_TEXT={
   priority:"<b>Priority</b> — the audience can chat, but only 2 of their requests run at a time; the rest queue (up to 25 s, then “Busy — resend”). Your own requests always run right away. Use it for the try-it-yourself window.",
   open:"<b>Open</b> — everyone can chat, and the audience can use all 3 model slots at a time (same queue rules). Your requests still always run. Use it after the talk."
 };
-const state={mode:null,suggestedLevel:null,killed:null};
+const state={mode:null,suggestedLevel:null,killed:null,tokensToday:null,tokenBudget:null};
 async function api(p,b){return fetch(p,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify(b||{})});}
 function showErr(msg){$("#err").textContent=msg||"";}
 async function ensureLogin(){
@@ -74,8 +74,14 @@ function render(){
   $("#unkill").classList.toggle("on",state.killed===false);$("#unkill").classList.toggle("good",state.killed===false);
   const items=[];
   if(state.killed) items.push('<li class="paused"><b>Paused (kill switch)</b> — every chat message is refused, <i>including yours</i>, with “The demo is paused by the presenter.” The mode below is kept and applies again after Resume.</li>');
+  else if(state.killed===false&&state.tokenBudget>0&&state.tokensToday>=state.tokenBudget) items.push("<li><b>Running for you only</b> — audience chat is closed by the daily token budget (see below).</li>");
   else if(state.killed===false) items.push("<li><b>Running</b> — chat is on, subject to the mode below.</li>");
   if(state.mode) items.push("<li>"+(MODE_TEXT[state.mode]||("<b>"+state.mode+"</b>"))+"</li>");
+  if(state.tokenBudget>0&&state.tokensToday!=null){const used=state.tokensToday.toLocaleString(),cap=state.tokenBudget.toLocaleString();
+    items.push(state.tokensToday>=state.tokenBudget
+      ?'<li class="paused"><b>Daily token budget reached ('+used+' of '+cap+')</b> — audience chat is closed automatically with “The demo reached its daily usage limit…”. Your own messages still run. It reopens at 00:00 UTC, or raise DAILY_TOKEN_BUDGET in worker/wrangler.toml and redeploy.</li>'
+      :"<li><b>Model tokens today:</b> "+used+" of "+cap+" ("+Math.floor(100*state.tokensToday/state.tokenBudget)+"%). Audience chat closes automatically at the budget; the count resets at 00:00 UTC.</li>");}
+  else if(state.tokenBudget===0) items.push("<li><b>No daily token budget</b> — DAILY_TOKEN_BUDGET is not set, so nothing closes the chat automatically.</li>");
   if(state.suggestedLevel!=null&&state.mode==="open"){
     items.push("<li><b>Suggested level: L"+state.suggestedLevel+" — "+LEVELS[state.suggestedLevel]+"</b> — not shown to visitors: in Open mode (after the talk) there is no suggestion banner.</li>");}
   else if(state.suggestedLevel!=null){const n=state.suggestedLevel;
@@ -85,7 +91,7 @@ function render(){
     items.push("<li>Visitors see the suggestion only while a presenter console is open and the mode is Stage or Priority. Switch to Open, or close every presenter console, and the banner disappears (within about 2 minutes if this computer just goes offline).</li>");}
   $("#effectList").innerHTML=items.join("")||"<li>Loading…</li>";
 }
-function applyState(m){["mode","suggestedLevel","killed"].forEach(k=>{if(m[k]!==undefined&&m[k]!==null)state[k]=m[k];});render();}
+function applyState(m){["mode","suggestedLevel","killed","tokensToday","tokenBudget"].forEach(k=>{if(m[k]!==undefined&&m[k]!==null)state[k]=m[k];});render();}
 async function setAndCheck(path,body,patch){showErr("");
   try{const r=await api(path,body);if(!r.ok){showErr("Change failed ("+r.status+"). "+(r.status===401?"Log in again (reload).":""));return;}applyState(patch);}
   catch{showErr("Change failed: network error.");}}

@@ -132,7 +132,7 @@ Principle shown on stage: L1–L3 are prompt changes; L4–L5 are code and archi
 ### 6.1 Platform guards (always on, not toggleable)
 These protect the event itself and are not part of the "defensiveness" game:
 - Per-session and per-IP rate limits; max input length; max output tokens; max tool steps.
-- Daily token budget with automatic shutdown.
+- Daily token budget with automatic shutdown (`DAILY_TOKEN_BUDGET`, counted per UTC day in the Control DO; closes audience chat only, the presenter can still demo).
 - Mock outbox and mock ledger only — no real side effects anywhere.
 - Content Security Policy that only allows resources from the site's own origin. The "attacker" endpoint is the site's own leak logger.
 - Admin functions are never exposed to the model or its tools.

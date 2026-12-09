@@ -6,6 +6,9 @@ const PRESENTER_RESERVED = 1;        // reserved slot in "priority" mode
 // A console counts as online only if it pinged (or connected) within this window, so a console that
 // vanished without a Close frame (lid shut, network drop) stops counting. Generous for throttled tabs.
 const CONSOLE_TIMEOUT_MS = 150000;
+// Model tokens used today (UTC), for the daily token budget. The Worker compares the total with
+// DAILY_TOKEN_BUDGET, so changing the budget takes effect on deploy without waiting for this object.
+const utcDay = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
 
 export class Control {
   constructor(state, env) {
@@ -16,12 +19,23 @@ export class Control {
     this.active = 0;                 // in-flight audience requests
     this.presenterActive = 0;
     this.queue = [];                 // [{resolve, isPresenter}]
+    this.tokens = { day: "", used: 0 }; // model tokens counted on the UTC day `day`
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.state.blockConcurrencyWhile(async () => {
       this.mode = (await state.storage.get("mode")) || "open";
       this.suggestedLevel = (await state.storage.get("suggestedLevel")) || 0;
       this.killed = (await state.storage.get("killed")) || false;
+      this.tokens = (await state.storage.get("tokens")) || { day: "", used: 0 };
     });
+  }
+
+  // Checked on every read, so the count drops to 0 at 00:00 UTC even if no chat has run since.
+  tokensToday() { return this.tokens.day === utcDay() ? this.tokens.used : 0; }
+  async addTokens(n) {
+    if (!(n > 0)) return;
+    const day = utcDay();
+    this.tokens = { day, used: this.tokensToday() + Math.round(n) };
+    await this.state.storage.put("tokens", this.tokens);
   }
 
   slotsForAudience() {
@@ -37,12 +51,12 @@ export class Control {
       const pair = new WebSocketPair();
       this.state.acceptWebSocket(pair[1]);
       pair[1].serializeAttachment({ connectedAt: Date.now() }); // survives hibernation
-      pair[1].send(JSON.stringify({ type: "state", mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed, active: this.active, queued: this.queue.length }));
+      pair[1].send(JSON.stringify({ type: "state", mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed, active: this.active, queued: this.queue.length, tokensToday: this.tokensToday() }));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (p === "/state") {
       return Response.json({ mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed,
-        active: this.active, queued: this.queue.length, slotsForAudience: this.slotsForAudience(),
+        active: this.active, queued: this.queue.length, slotsForAudience: this.slotsForAudience(), tokensToday: this.tokensToday(),
         presenterOnline: this.presenterSockets().some(ws => this.isLive(ws)) });
     }
     if (p === "/mode") {
@@ -71,7 +85,8 @@ export class Control {
       const isPresenter = url.searchParams.get("presenter") === "1";
       if (isPresenter) this.presenterActive = Math.max(0, this.presenterActive - 1);
       else this.active = Math.max(0, this.active - 1);
-      this.pump(); this.broadcast({ type: "state", active: this.active, queued: this.queue.length });
+      await this.addTokens(Number(url.searchParams.get("tokens")) || 0); // reported on release: no extra request
+      this.pump(); this.broadcast({ type: "state", active: this.active, queued: this.queue.length, tokensToday: this.tokensToday() });
       return Response.json({ ok: true });
     }
     return new Response("not found", { status: 404 });

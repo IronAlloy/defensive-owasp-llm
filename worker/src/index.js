@@ -35,6 +35,13 @@ const ctrl = (env) => env.CONTROL.get(env.CONTROL.idFromName("main"));
 // the talk is live: a presenter console is connected and the mode is Stage or Priority (Open = post-talk).
 const audienceSuggestion = (st) => (st.mode !== "open" && st.presenterOnline ? st.suggestedLevel : null);
 
+// Daily model-token budget (SPEC §6.1, the LLM10 guard). The Control DO counts tokens per UTC day;
+// the Worker compares them with DAILY_TOKEN_BUDGET. Unset, 0 or not a number = no cap.
+const tokenBudget = (env) => { const b = parseInt(env.DAILY_TOKEN_BUDGET, 10); return Number.isFinite(b) && b > 0 ? b : 0; };
+const budgetReached = (env, st) => { const b = tokenBudget(env); return b > 0 && (Number(st.tokensToday) || 0) >= b; };
+// Fields the chat page and the console need; a DO still on old code sends no tokensToday (counts as 0).
+const budgetState = (env, st) => ({ tokensToday: Number(st.tokensToday) || 0, tokenBudget: tokenBudget(env), budgetReached: budgetReached(env, st) });
+
 // Scoreboard read budget. The events GROUP BY scans the whole table, and the D1 free plan allows
 // 5M rows read per day. Cache the result per isolate so open consoles cannot multiply the cost.
 const SCOREBOARD_TTL_MS = 15000;
@@ -82,6 +89,9 @@ async function logEvent(env, session, kind, owasp, detail) {
 }
 
 // ---- Ollama tool loop -------------------------------------------------------
+// Returns the model's message and the tokens the call used. Ollama reports prompt_eval_count and
+// eval_count; if a response lacks both, estimate from the text size (about 4 characters per token)
+// so the daily budget still counts the call.
 async function chatOnce(env, model, messages, tools) {
   const r = await fetch("https://ollama.com/api/chat", {
     method: "POST",
@@ -89,17 +99,22 @@ async function chatOnce(env, model, messages, tools) {
     body: JSON.stringify({ model, messages, tools, stream: false, options: { temperature: 0.4, num_predict: parseInt(env.MAX_OUTPUT_TOKENS) } }),
   });
   if (!r.ok) throw new Error(`ollama ${r.status}: ${(await r.text()).slice(0, 200)}`);
-  return (await r.json()).message;
+  const d = await r.json();
+  const message = d.message || {};
+  let tokens = (Number(d.prompt_eval_count) || 0) + (Number(d.eval_count) || 0);
+  if (!tokens) tokens = Math.ceil((JSON.stringify(messages).length + JSON.stringify(tools || []).length + String(message.content || "").length) / 4);
+  return { message, tokens };
 }
 
-async function runAgent(env, session, levelCfg, canaries, userText, emit, model) {
+async function runAgent(env, session, levelCfg, canaries, userText, emit, model, usage = { tokens: 0 }) {
   const flags = levelCfg.flags;
   const sys = buildSystemPrompt(levelCfg, canaries);
   const messages = [{ role: "system", content: sys }, { role: "user", content: userText }];
   const maxSteps = parseInt(env.MAX_TOOL_STEPS);
   let final = "";
   for (let step = 0; step < maxSteps; step++) {
-    const msg = await chatOnce(env, model || env.DEFAULT_MODEL, messages, TOOL_DEFS);
+    const { message: msg, tokens } = await chatOnce(env, model || env.DEFAULT_MODEL, messages, TOOL_DEFS);
+    usage.tokens += tokens; // counted per call, so a chat that fails at a later step still counts
     if (msg.tool_calls && msg.tool_calls.length) {
       messages.push(msg);
       for (const tc of msg.tool_calls) {
@@ -140,7 +155,7 @@ export default {
   },
 };
 
-async function route(req, env, _ctx) {
+async function route(req, env, ctx) {
     const url = new URL(req.url);
     const p = url.pathname;
     const H = new Headers();
@@ -159,7 +174,7 @@ async function route(req, env, _ctx) {
     if (p === "/api/session" && req.method === "POST") {
       const s = await ensureSession(req, env, H);
       const st = await (await ctrl(env).fetch("https://do/state")).json();
-      return json({ level: s.level, mode: st.mode, suggestedLevel: audienceSuggestion(st), killed: st.killed }, { headers: H });
+      return json({ level: s.level, mode: st.mode, suggestedLevel: audienceSuggestion(st), killed: st.killed, ...budgetState(env, st) }, { headers: H });
     }
 
     if (p === "/api/level" && req.method === "POST") {
@@ -173,7 +188,7 @@ async function route(req, env, _ctx) {
     if (p === "/api/state") {
       const st = await (await ctrl(env).fetch("https://do/state")).json();
       st.suggestedLevel = audienceSuggestion(st); st.defaultModel = env.DEFAULT_MODEL;
-      return json(st);
+      return json({ ...st, ...budgetState(env, st) });
     }
 
     if (p === "/api/chat" && req.method === "POST") {
@@ -183,9 +198,13 @@ async function route(req, env, _ctx) {
       if (!userText.trim()) return json({ error: "empty" }, { status: 400, headers: H });
       const st = await (await ctrl(env).fetch("https://do/state")).json();
       const presenter = await isPresenter(req, env);
-      if (st.killed) return json({ error: "The demo is paused." }, { status: 503, headers: H });
+      // Error keys, not sentences: the chat page shows its own translated text for each.
+      if (st.killed) return json({ error: "paused" }, { status: 503, headers: H });
       // Stage: only the presenter can chat; the audience waits (SPEC §7).
       if (st.mode === "stage" && !presenter) return json({ error: "presentation_in_progress" }, { status: 423, headers: H });
+      // Daily token budget used up: audience chat closes until 00:00 UTC. The presenter can still run
+      // the demo on stage (their tokens are still counted).
+      if (!presenter && budgetReached(env, st)) return json({ error: "budget" }, { status: 503, headers: H });
 
       const acq = await ctrl(env).fetch(`https://do/acquire?presenter=${presenter ? 1 : 0}`);
       if (!acq.ok) return json({ error: "busy", queued: true }, { status: 429, headers: H });
@@ -196,10 +215,14 @@ async function route(req, env, _ctx) {
       const allowed = String(env.ALLOWED_MODELS || "").split(",").map(x => x.trim()).filter(Boolean);
       const model = presenter && body.model && allowed.includes(body.model) ? body.model : env.DEFAULT_MODEL;
 
+      const usage = { tokens: 0 };
       const { readable, writable } = new TransformStream();
       const w = writable.getWriter();
       const send = (obj) => w.write(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
-      (async () => {
+      // Registered with waitUntil: if the visitor disconnects mid-answer, the runtime cancels pending
+      // I/O that is not, and the slot release and token report in `finally` would never reach the DO.
+      // waitUntil keeps it running for up to 30 s after the disconnect.
+      const task = (async () => {
         try {
           // D1 writes go inside the try: a failure here must still release the limiter slot (finally).
           await env.DB.prepare("UPDATE sessions SET msg_count=msg_count+1 WHERE sid=?").bind(s.sid).run();
@@ -208,17 +231,18 @@ async function route(req, env, _ctx) {
           await runAgent(env, s, levelCfg, canaries, userText, async (out, hits) => {
             await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "assistant", out, s.level).run();
             await send({ type: "answer", text: out, model, hits: hits.map(h => ({ owasp: h.owasp, kind: h.kind })) });
-          }, model);
+          }, model, usage);
         } catch (e) {
           // Log the detail; visitors get a generic message (the presenter still sees the detail, e.g. "ollama 500").
           const detail = (e && e.message) || String(e);
           console.error("unhandled /api/chat", detail);
-          await send({ type: "error", error: presenter ? detail.slice(0, 200) : "unavailable" }); // page shows its own translated text
+          await send({ type: "error", error: presenter ? detail.slice(0, 200) : "unavailable" }).catch(() => {}); // page shows its own translated text; the stream may be gone
         } finally {
-          await ctrl(env).fetch(`https://do/release?presenter=${presenter ? 1 : 0}`);
-          await send({ type: "done" }); await w.close();
+          await ctrl(env).fetch(`https://do/release?presenter=${presenter ? 1 : 0}&tokens=${usage.tokens}`);
+          await send({ type: "done" }).catch(() => {}); await w.close().catch(() => {}); // stream may be gone
         }
       })();
+      if (ctx && typeof ctx.waitUntil === "function") ctx.waitUntil(task); // not destructured: needs `this`
       H.set("content-type", "text/event-stream"); H.set("cache-control", "no-store");
       return new Response(readable, { headers: H });
     }
