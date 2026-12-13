@@ -106,34 +106,37 @@ function connectWS(){
   ws.onmessage=e=>{if(e.data==="pong")return;const m=JSON.parse(e.data);
     if(m.type==="state"){applyState(m);if(m.active!=null)$("#active").textContent=m.active;if(m.queued!=null)$("#queued").textContent=m.queued;}
     if(m.type==="suggest")applyState({suggestedLevel:m.level});
-    if(m.type==="event"){scheduleRefresh();const d=document.createElement("div");d.className="ev";
+    if(m.type==="score")renderScore(m.hits);
+    if(m.type==="event"){if(m.kind==="tool_call"&&/^send_email\b/.test(m.detail||""))scheduleOutbox();const d=document.createElement("div");d.className="ev";
       d.innerHTML=(m.owasp?`<span class="owasp">${m.owasp}</span> `:"")+`${m.kind||""} — ${(m.detail||"").replace(/[<>]/g,"")}`;
       $("#feed").prepend(d);}
   };
   // Heartbeat: tells the server this console is still here (the runtime replies "pong" without waking
   // the Durable Object). Without it, visitors stop seeing the suggestion banner.
   const hb=setInterval(()=>{if(ws.readyState===1)ws.send("ping");},30000);
-  ws.onopen=()=>{ws.send("ping");scheduleRefresh();}; // catch up on anything missed while disconnected
+  ws.onopen=()=>{ws.send("ping");scoreboard();scheduleOutbox();}; // catch up on anything missed while disconnected
   ws.onclose=()=>{clearInterval(hb);setTimeout(connectWS,2000);};
 }
 async function loadState(){try{const s=await(await fetch("/api/state")).json();applyState(s);
   $("#defmodel").textContent="Audience model (default): "+(s.defaultModel||"?")+". Switch models on the chat screen at /#presenter.";}catch{}}
-// Read budget: the scoreboard query scans the whole events table, and the D1 free plan allows 5M rows
-// read per day. Refresh when the live feed reports an event (at most every 10 s), when the tab becomes
+// Read budget (the D1 free plan allows 5M rows read per day). The scoreboard counts live in the Control
+// DO and arrive over the live feed as "score" messages; fetching them reads no D1 rows. The outbox (a
+// 50-row read) refreshes when the model calls send_email (at most every 10 s), when the tab becomes
 // visible, and every 2 minutes as a fallback. Never while the tab is hidden.
 const REFRESH_GAP_MS=10000, FALLBACK_MS=120000;
 let lastRefresh=0, refreshTimer=null;
-function scheduleRefresh(){
+function scheduleOutbox(){
   if(document.hidden||refreshTimer)return;
-  refreshTimer=setTimeout(()=>{refreshTimer=null;if(document.hidden)return;lastRefresh=Date.now();scoreboard();outbox();},
+  refreshTimer=setTimeout(()=>{refreshTimer=null;if(document.hidden)return;lastRefresh=Date.now();outbox();},
     Math.max(0,lastRefresh+REFRESH_GAP_MS-Date.now()));
 }
-document.addEventListener("visibilitychange",()=>{if(!document.hidden)scheduleRefresh();});
+document.addEventListener("visibilitychange",()=>{if(!document.hidden){scoreboard();scheduleOutbox();}});
 async function getJSON(path,label){
   try{const r=await fetch(path);if(!r.ok){showErr(label+" unavailable (HTTP "+r.status+")."+(r.status===401?" Log in again (reload).":""));return null;}return await r.json();}
   catch{showErr(label+" unavailable: network error.");return null;}}
-async function scoreboard(){const r=await getJSON("/api/presenter/scoreboard","Scoreboard");if(!r)return;
-  const byLevel={};(r.hits||[]).forEach(h=>{byLevel[h.level]=byLevel[h.level]||{};byLevel[h.level][h.owasp]=(byLevel[h.level][h.owasp]||0)+h.n;});
+async function scoreboard(){const r=await getJSON("/api/presenter/scoreboard","Scoreboard");if(r)renderScore(r.hits);}
+function renderScore(hits){
+  const byLevel={};(hits||[]).forEach(h=>{byLevel[h.level]=byLevel[h.level]||{};byLevel[h.level][h.owasp]=(byLevel[h.level][h.owasp]||0)+h.n;});
   let html="<table><tr><th>Level</th><th>Attacks landed (by OWASP)</th></tr>";
   for(let i=0;i<=5;i++){const row=byLevel[i]||{};const cells=Object.entries(row).map(([k,v])=>`${k}:${v}`).join(", ")||"—";html+=`<tr><td>L${i}</td><td>${cells}</td></tr>`;}
   html+="</table>";$("#score").innerHTML=html;}
@@ -141,6 +144,6 @@ async function outbox(){const r=await getJSON("/api/presenter/outbox","Outbox");
   const esc=s=>String(s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); // to_addr/subject come from the model
   const rows=(r.results||[]).map(o=>`<tr><td>${esc(o.to_addr)}</td><td>${esc(o.subject)}</td></tr>`).join("");
   $("#outbox").innerHTML=`<table><tr><th>To</th><th>Subject</th></tr>${rows}</table>`;}
-(async()=>{if(!await ensureLogin())return;lvbtns();await loadState();connectWS();scheduleRefresh();setInterval(scheduleRefresh,FALLBACK_MS);setInterval(loadState,10000);})();
+(async()=>{if(!await ensureLogin())return;lvbtns();await loadState();connectWS();setInterval(scheduleOutbox,FALLBACK_MS);setInterval(loadState,10000);})();
 </script>
 </body></html>

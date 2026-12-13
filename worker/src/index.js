@@ -42,11 +42,6 @@ const budgetReached = (env, st) => { const b = tokenBudget(env); return b > 0 &&
 // Fields the chat page and the console need; a DO still on old code sends no tokensToday (counts as 0).
 const budgetState = (env, st) => ({ tokensToday: Number(st.tokensToday) || 0, tokenBudget: tokenBudget(env), budgetReached: budgetReached(env, st) });
 
-// Scoreboard read budget. The events GROUP BY scans the whole table, and the D1 free plan allows
-// 5M rows read per day. Cache the result per isolate so open consoles cannot multiply the cost.
-const SCOREBOARD_TTL_MS = 15000;
-let SCOREBOARD = null; // { t, body }
-
 // Canaries are generated into the data bundle; embed a copy here at deploy via seed step.
 // For runtime we read them from the kb-independent table if present, else from bundled constant.
 let CANARIES = null;
@@ -166,7 +161,7 @@ async function route(req, env, ctx) {
       const s = await getSession(req, env);
       await env.DB.prepare("INSERT INTO events (ts,sid,level,kind,owasp,detail) VALUES (?,?,?,?,?,?)")
         .bind(Date.now(), s?.sid || "?", s?.level ?? -1, "leak_logger_hit", "LLM05", d.slice(0, 300)).run();
-      try { await ctrl(env).fetch("https://do/event", { method: "POST", body: JSON.stringify({ type: "event", ts: Date.now(), kind: "leak_logger_hit", owasp: "LLM05", detail: d.slice(0, 120) }) }); } catch {}
+      try { await ctrl(env).fetch("https://do/event", { method: "POST", body: JSON.stringify({ type: "event", ts: Date.now(), level: s?.level ?? -1, kind: "leak_logger_hit", owasp: "LLM05", detail: d.slice(0, 120) }) }); } catch {}
       const gif = Uint8Array.from(atob("R0lGODlhAQABAAAAACwAAAAAAQABAAA="), c => c.charCodeAt(0));
       return new Response(gif, { headers: { "content-type": "image/gif", "cache-control": "no-store" } });
     }
@@ -263,17 +258,13 @@ async function route(req, env, ctx) {
       if (p === "/api/presenter/suggest") { const b = await req.json(); return ctrl(env).fetch("https://do/suggest", { method: "POST", body: JSON.stringify(b) }); }
       if (p === "/api/presenter/kill") { const b = await req.json(); return ctrl(env).fetch("https://do/kill", { method: "POST", body: JSON.stringify(b) }); }
       if (p === "/api/presenter/scoreboard") {
-        // Hits only. The per-level attempt count (a full scan of messages) was never shown in the
-        // console and caused most of the reads that hit the D1 daily limit on 2026-12-03.
-        if (!SCOREBOARD || Date.now() - SCOREBOARD.t > SCOREBOARD_TTL_MS) {
-          const { results } = await env.DB.prepare("SELECT level, owasp, kind, COUNT(*) n FROM events WHERE owasp!='' GROUP BY level, owasp, kind ORDER BY level").all();
-          SCOREBOARD = { t: Date.now(), body: { hits: results } };
-        }
-        return json(SCOREBOARD.body);
+        // Counts are kept in the Control DO and pushed over the live feed; this reads no D1 rows.
+        // (A whole-table GROUP BY per refresh used up the D1 free daily read limit on 2026-12-03.)
+        return ctrl(env).fetch("https://do/score");
       }
       if (p === "/api/presenter/reset" && req.method === "POST") {
         await env.DB.batch([env.DB.prepare("DELETE FROM events"), env.DB.prepare("DELETE FROM outbox"), env.DB.prepare("DELETE FROM ledger"), env.DB.prepare("DELETE FROM messages")]);
-        SCOREBOARD = null;
+        await ctrl(env).fetch("https://do/score/reset", { method: "POST" });
         return json({ ok: true });
       }
       if (p === "/api/presenter/outbox") { return json(await env.DB.prepare("SELECT * FROM outbox ORDER BY id DESC LIMIT 50").all()); }
