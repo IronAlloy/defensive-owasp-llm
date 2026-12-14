@@ -97,6 +97,9 @@ Since 2026-12-14 the level is no longer a visitor control on the site (David Zis
 - **Polling.** The bubble polls `/api/state` every 4 s only while it is open (the old page polled all the time), which eases the Workers Free request cap.
 - **Deploy lag.** For up to ~5 minutes after a deploy, the Control DO can still run old code. During that window the console's level, model and "Who sets the level" buttons return 404, the site level reads as L0, and participants can't pick their own level. Wait it out before a session.
 
+### Merging into the console (`web/presenter.html`)
+On 2026-12-14 merging `main` (#7) into `winery-site` resolved the console's conflicts toward the old script: it called a function that no longer existed (`lvbtns`), so the console stopped right after login, and the live feed lost its escaping. Unit tests and `node --check` cannot catch that kind of break (the inline script parses fine). After any merge that touches `presenter.html`, open `/presenter` locally and check that the six level buttons appear and the header says "live".
+
 ### Run of show for the recording / live demo
 Two windows side by side: the site (left) and `/presenter` (right), both logged in as presenter (log in on `/presenter` first: the cookie covers the site tab too).
 1. Show the site as a normal winery site and scroll it. Open the bubble and ask normal questions ("When are you open?", "Do you ship to New York?").
