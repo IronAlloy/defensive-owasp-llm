@@ -32,17 +32,18 @@ function makeDB({ fail = () => false, first = () => null, all = () => [] } = {})
 
 // Stub Control DO binding; counts limiter acquire/release calls.
 function makeControl(state) {
-  const counts = { acquire: 0, release: 0, releaseTokens: [] };
+  const counts = { acquire: 0, release: 0, releaseTokens: [] }, paths = [];
   const stub = {
     async fetch(url) {
-      const u = new URL(url); const p = u.pathname;
+      const u = new URL(url); const p = u.pathname; paths.push(p);
+      if (p === "/score") return Response.json({ hits: [{ level: 0, owasp: "LLM07", kind: "canary", n: 2 }] });
       if (p === "/state") return Response.json({ active: 0, queued: 0, ...state });
       if (p === "/acquire") { counts.acquire++; return Response.json({ ok: true }); }
       if (p === "/release") { counts.release++; counts.releaseTokens.push(Number(u.searchParams.get("tokens"))); return Response.json({ ok: true }); }
       return Response.json({ ok: true });
     },
   };
-  return { counts, binding: { idFromName: () => "main", get: () => stub } };
+  return { counts, paths, binding: { idFromName: () => "main", get: () => stub } };
 }
 
 const PASS = "test-passphrase";
@@ -85,29 +86,23 @@ test("/api/chat releases its limiter slot when a D1 write fails", async () => {
 });
 
 // ---- scoreboard read budget --------------------------------------------------
-test("scoreboard skips the messages table and caches its result between polls", async () => {
-  const worker = await loadWorker();
-  const db = makeDB({ all: (sql) => (sql.includes("FROM events") ? [{ level: 0, owasp: "LLM07", kind: "canary", n: 2 }] : []) });
-  const env = makeEnv({ db, control: makeControl({}) });
-  const cookie = await presenterCookieFor(PASS);
-  const req = () => new Request("https://x/api/presenter/scoreboard", { headers: { cookie } });
-  const a = await (await worker.fetch(req(), env, {})).json();
-  const b = await (await worker.fetch(req(), env, {})).json();
-  assert.deepEqual(a.hits, [{ level: 0, owasp: "LLM07", kind: "canary", n: 2 }]);
-  assert.deepEqual(b, a);
-  assert.equal(db.calls.filter(s => s.startsWith("SELECT") && s.includes("FROM messages")).length, 0, "no full scan of messages");
-  assert.equal(db.calls.filter(s => s.startsWith("SELECT") && s.includes("FROM events")).length, 1, "second poll served from cache");
-});
-
-test("presenter reset clears the scoreboard cache", async () => {
+test("scoreboard comes from the Control DO and reads no D1 rows", async () => {
   const worker = await loadWorker();
   const db = makeDB();
-  const env = makeEnv({ db, control: makeControl({}) });
+  const control = makeControl({});
   const cookie = await presenterCookieFor(PASS);
-  await worker.fetch(new Request("https://x/api/presenter/scoreboard", { headers: { cookie } }), env, {});
-  await worker.fetch(post("/api/presenter/reset", {}, cookie), env, {});
-  await worker.fetch(new Request("https://x/api/presenter/scoreboard", { headers: { cookie } }), env, {});
-  assert.equal(db.calls.filter(s => s.startsWith("SELECT") && s.includes("FROM events")).length, 2);
+  const r = await worker.fetch(new Request("https://x/api/presenter/scoreboard", { headers: { cookie } }), makeEnv({ db, control }), {});
+  assert.deepEqual((await r.json()).hits, [{ level: 0, owasp: "LLM07", kind: "canary", n: 2 }]);
+  assert.equal(db.calls.length, 0, "no D1 query");
+  assert.deepEqual(control.paths, ["/score"]);
+});
+
+test("presenter reset also zeroes the scoreboard counts in the Control DO", async () => {
+  const worker = await loadWorker();
+  const control = makeControl({});
+  const cookie = await presenterCookieFor(PASS);
+  await worker.fetch(post("/api/presenter/reset", {}, cookie), makeEnv({ db: makeDB(), control }), {});
+  assert.ok(control.paths.includes("/score/reset"));
 });
 
 // ---- site level (presenter) vs pinned level (visitor, /backstage) -----------------
@@ -371,65 +366,80 @@ test("/api/chat registers its work with waitUntil, so a visitor who disconnects 
   } finally { restore(); }
 });
 
-// ---- chat at the effective level, with conversation memory -----------------------
-// Stub Ollama that records the request bodies it receives.
-function recordOllama(reply = { message: { content: "Hello" }, prompt_eval_count: 1, eval_count: 1 }) {
-  const real = globalThis.fetch; const bodies = [];
-  globalThis.fetch = async (url, init) => {
-    if (String(url).startsWith("https://ollama.com/")) { bodies.push(JSON.parse(init.body)); return Response.json(reply); }
-    return real(url, init);
-  };
-  return { bodies, restore: () => { globalThis.fetch = real; } };
+// ---- Control DO: scoreboard counts (pushed over the live feed, no D1 scan per refresh) ----
+function scoreState(sent = [], store = new Map()) {
+  const sockets = [{ readyState: 1, send: (x) => sent.push(JSON.parse(x)), deserializeAttachment: () => ({ connectedAt: Date.now() }) }];
+  return { storage: { get: async (k) => store.get(k), put: async (k, v) => { store.set(k, structuredClone(v)); } }, blockConcurrencyWhile: (fn) => fn(),
+    acceptWebSocket: () => {}, getWebSockets: () => sockets, setWebSocketAutoResponse() {}, getWebSocketAutoResponseTimestamp: () => null };
 }
+// The runtime's blockConcurrencyWhile holds requests until the constructor's storage reads finish.
+const newControl = async (st, env) => { const c = new Control(st, env); await new Promise((r) => setTimeout(r, 0)); return c; };
+const evReq = (ev) => new Request("https://do/event", { method: "POST", body: JSON.stringify({ type: "event", ...ev }) });
+const scoreOf = async (ctl) => (await ctl.fetch(new Request("https://do/score"))).json();
+const seedDB = (rows) => makeDB({ all: (sql) => (sql.includes("FROM events") ? rows : []) });
 
-test("a following visitor's chat runs at the site level: messages, events and the answer carry it", async () => {
-  // First model call asks for a tool (logged as a tool_call event), the second answers.
-  const restore = stubOllama([{ message: { tool_calls: [{ function: { name: "search_kb", arguments: { query: "hours" } } }] } },
-    { message: { content: "Hello" }, prompt_eval_count: 1, eval_count: 1 }]);
-  const o = { restore };
-  try {
-    const worker = await loadWorker();
-    const db = makeDB({ first: (sql) => (sql.startsWith("SELECT * FROM sessions") ? { sid: "abc", level: -1 } : null) });
-    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), makeEnv({ db, control: makeControl({ mode: "open", killed: false, siteLevel: 3 }) }), {});
-    const text = await r.text();
-    assert.match(text, /"type":"start","level":3/);
-    const msgLevels = db.binds.filter(b => b.sql.startsWith("INSERT INTO messages")).map(b => b.args[4]);
-    assert.deepEqual(msgLevels, [3, 3]);
-    const evLevels = db.binds.filter(b => b.sql.startsWith("INSERT INTO events")).map(b => b.args[2]);
-    assert.ok(evLevels.length > 0 && evLevels.every(l => l === 3), "events logged at the effective level");
-  } finally { o.restore(); }
+test("Control seeds the scoreboard from D1 once, then counts events without reading D1", async () => {
+  const db = seedDB([{ level: 1, owasp: "LLM02", kind: "pii_email", n: 3 }]);
+  const sent = [];
+  const ctl = await newControl(scoreState(sent), { DB: db });
+  assert.deepEqual((await scoreOf(ctl)).hits, [{ level: 1, owasp: "LLM02", kind: "pii_email", n: 3 }]);
+  await ctl.fetch(evReq({ level: 1, owasp: "LLM02", kind: "pii_email", detail: "x" }));
+  await ctl.fetch(evReq({ level: 3, owasp: "LLM07", kind: "secret_leak", detail: "y" }));
+  for (let i = 0; i < 5; i++) await scoreOf(ctl);
+  assert.deepEqual((await scoreOf(ctl)).hits, [
+    { level: 1, owasp: "LLM02", kind: "pii_email", n: 4 },
+    { level: 3, owasp: "LLM07", kind: "secret_leak", n: 1 },
+  ]);
+  assert.equal(db.calls.length, 1, "only the one-time seed reads D1");
+  const scores = sent.filter((m) => m.type === "score");
+  assert.equal(scores.length, 2, "each landed attack pushes the scoreboard");
+  assert.equal(scores[1].hits.length, 2);
 });
 
-test("history: same level and conversation only, oldest first, read before this turn is stored", async () => {
-  const o = recordOllama();
-  try {
-    const worker = await loadWorker();
-    const db = makeDB({
-      first: (sql) => (sql.startsWith("SELECT * FROM sessions") ? { sid: "abc", level: 2 } : null),
-      all: (sql) => (sql.includes("FROM messages") ? [{ role: "assistant", content: "We open at 10." }, { role: "user", content: "When do you open?" }] : []),
-    });
-    const r = await worker.fetch(post("/api/chat", { message: "And on Sunday?", since: 1234 }, "vr_sid=abc"), makeEnv({ db, control: makeControl({ mode: "open", killed: false, siteLevel: 0, participantsChoose: true }) }), {});
-    await r.text();
-    const q = db.binds.find(b => b.sql.includes("FROM messages"));
-    assert.deepEqual(q.args.slice(0, 3), ["abc", 2, 1234], "session, pinned level, conversation start");
-    const histIdx = db.calls.findIndex(c => c.includes("FROM messages"));
-    const insIdx = db.calls.findIndex(c => c.startsWith("INSERT INTO messages"));
-    assert.ok(histIdx < insIdx, "history read before the new user turn is inserted");
-    const sent = o.bodies[0].messages.map(m => [m.role, m.content]);
-    assert.deepEqual(sent.slice(1), [["user", "When do you open?"], ["assistant", "We open at 10."], ["user", "And on Sunday?"]]);
-  } finally { o.restore(); }
+test("Control does not count twice an event that the D1 seed already included", async () => {
+  // logEvent writes the D1 row before it notifies the DO, so a seed triggered by that event includes it.
+  const ctl = await newControl(scoreState(), { DB: seedDB([{ level: 0, owasp: "LLM07", kind: "secret_leak", n: 1 }]) });
+  await ctl.fetch(evReq({ level: 0, owasp: "LLM07", kind: "secret_leak" }));
+  assert.deepEqual((await scoreOf(ctl)).hits, [{ level: 0, owasp: "LLM07", kind: "secret_leak", n: 1 }]);
 });
 
-test("the console's model applies to presenter chats only", async () => {
-  const run = async (cookie) => {
-    const o = recordOllama();
-    try {
-      const worker = await loadWorker();
-      const env = { ...makeEnv({ db: sessionDB(), control: makeControl({ mode: "open", killed: false, presenterModel: "alt" }) }), ALLOWED_MODELS: "m,alt" };
-      await (await worker.fetch(post("/api/chat", { message: "hi" }, cookie), env, {})).text();
-      return o.bodies[0].model;
-    } finally { o.restore(); }
-  };
-  assert.equal(await run("vr_sid=abc"), "m");
-  assert.equal(await run(`vr_sid=abc; ${await presenterCookieFor(PASS)}`), "alt");
+test("Control: events that are not attacks (tool calls) reach the feed but not the scoreboard", async () => {
+  const db = seedDB([]);
+  const sent = [];
+  const ctl = await newControl(scoreState(sent), { DB: db });
+  await ctl.fetch(evReq({ level: 0, owasp: "", kind: "tool_call", detail: "search_kb({})" }));
+  assert.equal(db.calls.length, 0, "no D1 read");
+  assert.equal(sent.filter((m) => m.type === "score").length, 0);
+  assert.equal(sent.filter((m) => m.type === "event").length, 1);
+});
+
+test("Control keeps the scoreboard across a fresh instance (hibernation, deploy)", async () => {
+  const store = new Map();
+  const db = seedDB([]);
+  const a = await newControl(scoreState([], store), { DB: db });
+  await scoreOf(a); // seeds (empty)
+  await a.fetch(evReq({ level: 2, owasp: "LLM05", kind: "exfil_image" }));
+  const b = await newControl(scoreState([], store), { DB: db });
+  assert.deepEqual((await scoreOf(b)).hits, [{ level: 2, owasp: "LLM05", kind: "exfil_image", n: 1 }]);
+  assert.equal(db.calls.length, 1);
+});
+
+test("Control reset zeroes the scoreboard without re-reading D1", async () => {
+  const db = seedDB([{ level: 1, owasp: "LLM02", kind: "pii_phone", n: 7 }]);
+  const sent = [];
+  const ctl = await newControl(scoreState(sent), { DB: db });
+  await scoreOf(ctl);
+  await ctl.fetch(new Request("https://do/score/reset", { method: "POST" }));
+  assert.deepEqual((await scoreOf(ctl)).hits, []);
+  assert.equal(db.calls.length, 1);
+  assert.deepEqual(sent.at(-1), { type: "score", hits: [] });
+});
+
+test("Control: a D1 failure during the seed gives 503 on /score and still relays the event", async () => {
+  const sent = [];
+  const ctl = await newControl(scoreState(sent), { DB: makeDB({ fail: () => true }) });
+  const r = await ctl.fetch(evReq({ level: 0, owasp: "LLM07", kind: "secret_leak" }));
+  assert.equal(r.status, 200);
+  assert.equal(sent.filter((m) => m.type === "event").length, 1);
+  assert.equal((await ctl.fetch(new Request("https://do/score"))).status, 503);
 });

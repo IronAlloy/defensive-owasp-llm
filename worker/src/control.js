@@ -9,6 +9,11 @@ const CONSOLE_TIMEOUT_MS = 150000;
 // Model tokens used today (UTC), for the daily token budget. The Worker compares the total with
 // DAILY_TOKEN_BUDGET, so changing the budget takes effect on deploy without waiting for this object.
 const utcDay = (t = Date.now()) => new Date(t).toISOString().slice(0, 10);
+// Scoreboard: attacks landed, counted here and pushed to presenter consoles over the live feed, so
+// showing the scoreboard reads no D1 rows. D1 is scanned once, only when this object has no stored
+// counts yet (first deploy), to pick up events logged before the counts existed.
+const SCORE_SQL = "SELECT level, owasp, kind, COUNT(*) n FROM events WHERE owasp!='' GROUP BY level, owasp, kind";
+const scoreKey = (level, owasp, kind) => JSON.stringify([level ?? -1, owasp, kind || ""]);
 
 export class Control {
   constructor(state, env) {
@@ -22,6 +27,8 @@ export class Control {
     this.presenterActive = 0;
     this.queue = [];                 // [{resolve, isPresenter}]
     this.tokens = { day: "", used: 0 }; // model tokens counted on the UTC day `day`
+    this.hits = null;                // { scoreKey: n }, null until loaded from storage or seeded from D1
+    this.seeding = null;             // in-flight seed, shared by concurrent requests
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.state.blockConcurrencyWhile(async () => {
       this.mode = (await state.storage.get("mode")) || "open";
@@ -30,6 +37,7 @@ export class Control {
       this.participantsChoose = (await state.storage.get("participantsChoose")) || false;
       this.killed = (await state.storage.get("killed")) || false;
       this.tokens = (await state.storage.get("tokens")) || { day: "", used: 0 };
+      this.hits = (await state.storage.get("hits")) || null;
     });
   }
 
@@ -85,7 +93,29 @@ export class Control {
       this.broadcast({ type: "state", killed }); this.pump(); return Response.json({ ok: true });
     }
     if (p === "/event") { // relay a scoring/chat event to presenter dashboards
-      this.broadcast(await req.json()); return Response.json({ ok: true });
+      const ev = await req.json();
+      this.broadcast(ev);
+      if (ev.owasp) { // an attack landed: count it and push the new scoreboard
+        try {
+          // A seed scans D1 after this event's row was written, so it already includes the event.
+          if (!(await this.ensureHits())) {
+            const k = scoreKey(ev.level, ev.owasp, ev.kind);
+            this.hits[k] = (this.hits[k] || 0) + 1;
+            await this.state.storage.put("hits", this.hits);
+          }
+          this.broadcast({ type: "score", hits: this.hitsList() });
+        } catch (e) { console.error("score update failed", e && e.message ? e.message : String(e)); }
+      }
+      return Response.json({ ok: true });
+    }
+    if (p === "/score") {
+      try { await this.ensureHits(); }
+      catch (e) { console.error("score seed failed", e && e.message ? e.message : String(e)); return Response.json({ error: "unavailable" }, { status: 503 }); }
+      return Response.json({ hits: this.hitsList() });
+    }
+    if (p === "/score/reset") { // presenter Reset cleared the events table
+      this.hits = {}; await this.state.storage.put("hits", this.hits);
+      this.broadcast({ type: "score", hits: [] }); return Response.json({ ok: true });
     }
     if (p === "/acquire") {
       const isPresenter = url.searchParams.get("presenter") === "1";
@@ -120,6 +150,25 @@ export class Control {
         if (i >= 0) { this.queue.splice(i, 1); resolve(false); }
       }, 25000);
     });
+  }
+
+  // Returns true if it seeded the counts from D1 just now (so the caller must not count again).
+  async ensureHits() {
+    if (this.hits) return false;
+    if (!this.seeding) {
+      this.seeding = (async () => {
+        const { results } = await this.env.DB.prepare(SCORE_SQL).all();
+        const h = {};
+        for (const r of results) h[scoreKey(r.level, r.owasp, r.kind)] = r.n;
+        this.hits = h; await this.state.storage.put("hits", h);
+      })().finally(() => { this.seeding = null; });
+    }
+    await this.seeding;
+    return true;
+  }
+  hitsList() {
+    return Object.entries(this.hits || {}).map(([k, n]) => { const [level, owasp, kind] = JSON.parse(k); return { level, owasp, kind, n }; })
+      .sort((a, b) => a.level - b.level);
   }
 
   pump() {
