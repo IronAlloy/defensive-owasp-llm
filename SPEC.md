@@ -176,7 +176,7 @@ Request flow: browser → Worker (auth, guards, level config) → `Control` DO (
 
 Pages (revised 2026-12-14):
 - `/` — a realistic winery website (shop, club, visit, story) with a chat bubble in the corner, modelled on the structure of real winery sites. A first-visit age gate also states that the company is fictional; the footer repeats it. No level, no OWASP tags and no attack hints on this page.
-- `/backstage` — hands-on page, shared by QR code: follow the presenter or pin your own level (locked while the presenter controls the level), challenge goals, and what your own chat leaked (sent from the site tab in the same browser).
+- `/backstage` — hands-on page, shared by QR code: follow the presenter or pin your own level (while the presenter controls the level, it shows only the level in effect), challenge goals, and what your own chat leaked (sent from the site tab in the same browser).
 - `/presenter` — "Assistant protection" level buttons (L0–L5, plain-language names), a plain-language "What just happened" line, mode switch, model picker, kill switch, live event feed, scoreboard, mock outbox.
 - The `/wait` waiting room was never built; in Stage mode the chat bubble answers that the assistant is busy.
 - `/playbook` — the post-talk takeaway (see §11).
