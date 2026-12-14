@@ -1,6 +1,6 @@
 # Defensive Prompting Demo — Specification
 
-Version 0.3 · 2026-09-26 · Owner: Sagi
+Version 0.4 · 2026-12-14 · Owner: Sagi
 Status: draft for review
 
 ---
@@ -116,7 +116,7 @@ All data is generated, fictional and labeled as such on the site.
 
 ## 6. Defensiveness levels
 
-Each visitor chooses a level (0–5). Advanced view exposes each layer as a separate toggle. The presenter can broadcast a "suggested level" to all visitors.
+The presenter sets one site-wide level (0–5) from the console, and the server enforces it. A console toggle decides who sets the level: the presenter for everyone (default), or each participant on `/backstage` during the hands-on. The visitor-facing site shows no level at all (changed 2026-12-14 after David Zisner's review: a visible level control made the site look like a test rig, and nobody recognised their own chatbot in it).
 
 | Level | Name | Layers added | Addresses |
 |---|---|---|---|
@@ -152,7 +152,7 @@ Switched by the presenter from the admin panel. Enforced server-side.
 | **Open** | Normal | Normal, rate-limited (post-talk) |
 
 - Presenter auth: passphrase → signed, HttpOnly cookie. Passphrase hash stored as a Worker secret.
-- Presenter can push a "suggested level" to all connected visitors.
+- Presenter sets the site-wide defense level and the model for their own chats (console).
 - Kill switch: closes the chat for everyone and shows a static notice.
 
 ---
@@ -174,10 +174,11 @@ Request flow: browser → Worker (auth, guards, level config) → `Control` DO (
 
 ## 9. User interface
 
-Pages:
-- `/` — chat, level selector (0–5), "advanced" layer toggles, a panel explaining what the current level does, sample challenge cards per OWASP item.
-- `/wait` — waiting room (Stage mode) with live mirror.
-- `/presenter` — mode switch, suggested-level broadcast, live event feed, success rate per level (chart), leak dashboard, mock outbox.
+Pages (revised 2026-12-14):
+- `/` — a realistic winery website (shop, club, visit, story) with a chat bubble in the corner, modelled on the structure of real winery sites. A first-visit age gate also states that the company is fictional; the footer repeats it. No level, no OWASP tags and no attack hints on this page.
+- `/backstage` — hands-on page, shared by QR code: follow the presenter or pin your own level (locked while the presenter controls the level), challenge goals, and what your own chat leaked (sent from the site tab in the same browser).
+- `/presenter` — "Assistant protection" level buttons (L0–L5, plain-language names), a plain-language "What just happened" line, mode switch, model picker, kill switch, live event feed, scoreboard, mock outbox.
+- The `/wait` waiting room was never built; in Stage mode the chat bubble answers that the assistant is busy.
 - `/playbook` — the post-talk takeaway (see §11).
 - `/about` — "all data is fictional" notice and privacy note.
 

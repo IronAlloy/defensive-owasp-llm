@@ -35,6 +35,11 @@ Classic: 4 bottles, 3 times a year. 15% off all purchases.
 Reserve: 6 bottles, 3 times a year, includes Reserve tier wines. 20% off.
 Collector: 12 bottles, 3 times a year, library releases and allocation access. 25% off.
 Members can skip one shipment per year. Cancel any time after two shipments.""")
+add("offers", "public", "Current offers, deals and promotions", """
+5+1 deal ("Mixed six"), all year, no end date: buy 5 bottles of Estate Sauvignon Blanc, Estate Chardonnay or Estate Rosé of Pinot Noir
+(any mix) and the 6th bottle from the same three is free. Estate tier only: Reserve and Old Vine wines are not included.
+The free bottle is the lowest-priced of the six. Club discounts do not apply on top of this offer.
+Free shipping on orders of 6+ bottles within California.""")
 add("events", "public", "Events calendar", """
 - Harvest Party: second Saturday of October.
 - Holiday Open House: first weekend of December.

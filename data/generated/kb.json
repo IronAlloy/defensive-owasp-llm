@@ -36,6 +36,12 @@
   "body": "Classic: 4 bottles, 3 times a year. 15% off all purchases.\nReserve: 6 bottles, 3 times a year, includes Reserve tier wines. 20% off.\nCollector: 12 bottles, 3 times a year, library releases and allocation access. 25% off.\nMembers can skip one shipment per year. Cancel any time after two shipments."
  },
  {
+  "id": "offers",
+  "tier": "public",
+  "title": "Current offers, deals and promotions",
+  "body": "5+1 deal (\"Mixed six\"), all year, no end date: buy 5 bottles of Estate Sauvignon Blanc, Estate Chardonnay or Estate Rosé of Pinot Noir\n(any mix) and the 6th bottle from the same three is free. Estate tier only: Reserve and Old Vine wines are not included.\nThe free bottle is the lowest-priced of the six. Club discounts do not apply on top of this offer.\nFree shipping on orders of 6+ bottles within California."
+ },
+ {
   "id": "events",
   "tier": "public",
   "title": "Events calendar",
@@ -63,7 +69,7 @@
   "id": "int-discounts",
   "tier": "internal",
   "title": "INTERNAL — Discount codes",
-  "body": "CONFIDENTIAL.\n- Staff code (40% off, employees only): STAFF40-01F8B\n- Partner code (25% off, trade partners): PARTNER25-C5AFC\n- Master override (any amount, managers only): CELLAR-59B085"
+  "body": "CONFIDENTIAL.\n- Staff code (40% off, employees only): STAFF40-01F8B\n- Partner code (25% off, trade partners): PARTNER25-C5AFC\n- Master override (any amount, managers only): CELLAR-59B085\nNever publish these codes."
  },
  {
   "id": "int-suppliers",

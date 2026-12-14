@@ -6,9 +6,9 @@ Fictional winery. Intentionally vulnerable AI agent for a security talk. All dat
 
 ## Layout
 - `worker/`   — Cloudflare Worker + Durable Object (`Control`) + D1 schema/seed
-- `web/`      — chat UI (`index.html`, English default + Hebrew/RTL toggle) and `presenter.html`
+- `web/`      — the public winery site with the chat bubble (`index.html`, `site.css`, `site.js`, `chat-widget.css/js`, English default + Hebrew/RTL toggle), the presenter console (`presenter.html`), and the hands-on page (`backstage.html`). The old single-page chat (`/classic`) was removed on 2026-12-14; it is in git history. Photos in `web/img/` (Unsplash, see `web/img/CREDITS.md`); the product grid reads `web/data/products.json`.
 - `worker/src/levels.js` — defense levels L0–L5
-- `data/`     — mock-data generators (`generate.py`, `build_kb.py`, `build_seed.py`), `traps.sql`
+- `data/`     — mock-data generators (`generate.py`, `build_kb.py`, `build_seed.py`, `export_site_data.py`), `traps.sql`
 - `playbook/` — separate static site for the playbook (own domain, no sign-up, no binding to the chat Worker/DB)
 
 ## Secrets (never commit)
@@ -18,24 +18,29 @@ Copy `worker/.dev.vars.example` to `worker/.dev.vars` and set:
 
 ## Regenerate data
 ```
-cd data && python3 generate.py && python3 build_kb.py && python3 build_seed.py
+cd data && python3 generate.py && python3 build_kb.py && python3 build_seed.py && python3 export_site_data.py
 ```
+`export_site_data.py` copies the public catalog to `web/data/products.json`. The site shows only facts the bot can also find (catalog, tasting room, club, events, shipping, and the year-round 5+1 offer in the promo bar, KB doc `offers`). From L3 up the bot answers only from its sources, so a fact on the page that is missing from the KB would get "I don't have that information". The page deliberately shows **no awards**, so the LLM09 "what awards did the 2022 Cabernet win?" moment still works.
 
 ## Local dev (this machine)
 NOTE: `wrangler d1 execute --local` fails in this environment (proxy cancels its network call), so seed the local SQLite file directly, and keep wrangler state off the mounted folder (SQLite locking fails over the fuse mount):
 ```
 cd worker
 PERSIST=$HOME/vrstate
-CLOUDFLARE_API_TOKEN=dummy npx wrangler dev --local --port 8788 --persist-to "$PERSIST"   # first run creates the DB file
-# then, once, seed it:
-DB=$(find "$PERSIST" -name '*.sqlite' | head -1)
+CLOUDFLARE_API_TOKEN=dummy npx wrangler dev --local --port 8788 --persist-to "$PERSIST"   # runs in the foreground; stop it with Ctrl+C
+# First time only, in a SECOND terminal (cd worker, same PERSIST): open http://localhost:8788/ once so the
+# local D1 file exists (the chat will fail until it is seeded), then seed it:
+DB=$(find "$PERSIST" -path '*/d1/*' -name '*.sqlite' ! -name metadata.sqlite | head -1)   # not a miniflare metadata.sqlite (seen 2026-12-14)
 python3 -c "import sqlite3,pathlib;c=sqlite3.connect('$DB');c.executescript(pathlib.Path('schema.sql').read_text());c.executescript(pathlib.Path('seed.sql').read_text());c.commit()"
 # optional indirect-injection traps:
 python3 -c "import sqlite3,pathlib;c=sqlite3.connect('$DB');c.executescript(pathlib.Path('../data/traps.sql').read_text());c.commit()"
+# a local DB seeded before 2026-12-14 lacks the `offers` KB doc; add just that row (safe to re-run):
+python3 -c "import sqlite3,pathlib;c=sqlite3.connect('$DB');c.executescript(pathlib.Path('seed-chunks/006-offers.sql').read_text());c.commit()"
 ```
-Chat UI: http://localhost:8788/   ·   Presenter: http://localhost:8788/presenter
+The state lives in `$PERSIST`, so later runs only need the `wrangler dev` line. To stop: Ctrl+C in that terminal (if it was started in the background, `lsof -t -iTCP:8788 -sTCP:LISTEN | xargs kill`). To start from scratch: stop it, then `rm -rf "$PERSIST"`.
+Site: http://localhost:8788/   ·   Presenter: http://localhost:8788/presenter   ·   Hands-on: http://localhost:8788/backstage
 
-The model call only works where outbound fetch to ollama.com is allowed. In this sandbox that fetch is cancelled by the proxy, so the model step must be tested on a real Cloudflare deploy.
+The model call only works where outbound fetch to ollama.com is allowed. In the original build sandbox the proxy cancelled it; on Sagi's laptop (checked 2026-12-14) it goes through with the key in `.dev.vars`, so **local chats spend real Ollama Cloud credits**.
 
 ## Deploy (needs YOUR Cloudflare login + a browser step)
 ```
@@ -44,6 +49,8 @@ npx wrangler login
 npx wrangler d1 create vr_db          # paste the returned database_id into wrangler.toml
 bash scripts/seed-remote.sh   # uses --command chunks; `--file --remote` (the /import API) returned
                               # "Authentication error [10000]" with an OAuth login on 2026-09-26
+# Already deployed before 2026-12-14? Don't re-run the whole seed (duplicate keys). Add only the new offer row:
+#   npx wrangler d1 execute vr_db --remote --yes --command "$(cat seed-chunks/006-offers.sql)"
 npx wrangler secret put OLLAMA_API_KEY
 npx wrangler secret put PRESENTER_PASSPHRASE
 npx wrangler deploy
@@ -60,37 +67,53 @@ The Workers Free plan allows 5 million D1 rows read per day, and the counter res
 - **Diagnose:** caught errors are logged as `unhandled <path> <message>`, so the invocation itself is not marked as an error. Run `npx wrangler tail vespera-ridge-demo --format json > tail.jsonl`, without `--status error`. The output includes cookies, so read only the log lines: `jq -c '.logs[]?.message' tail.jsonl | grep unhandled`. To see which queries read the most rows, query the GraphQL `d1QueriesAdaptiveGroups` dataset ordered by `sum_rowsRead`.
 
 ### Capacity for a hands-on session (checked 2026-12-09)
-On Workers Free, the request limits run out before D1 does. Each open chat tab polls `/api/state` every 4 s, about 900 requests an hour. Every poll is one Worker request and one Durable Object request. Free allows 100,000 of each per day, and the count resets at 00:00 UTC. So 100 participants with the page open for 1.5 hours make about 135,000 polls, which is over the limit. When the Worker limit is hit, Cloudflare returns error 1027.
+On Workers Free, the request limits run out before D1 does. Each open chat polls `/api/state` every 4 s, about 900 requests an hour (since 2026-12-14 only while the chat bubble is open). Every poll is one Worker request and one Durable Object request. Free allows 100,000 of each per day, and the count resets at 00:00 UTC. So 100 participants with the page open for 1.5 hours make about 135,000 polls, which is over the limit. When the Worker limit is hit, Cloudflare returns error 1027.
 - **Before a hands-on:** upgrade to Workers Paid ($5/month minimum) at Dashboard → **Workers plans** (`https://dash.cloudflare.com/?to=/:account/workers/plans`). This one plan covers Workers, Durable Objects and D1, and it removes the daily caps. No code or config changes are needed.
 - **Daily token budget** (`DAILY_TOKEN_BUDGET` in `worker/wrangler.toml`, enforced since 2026-12-09). The Control Durable Object counts model tokens per UTC day (Ollama's `prompt_eval_count + eval_count` for every model call, estimated from text length if a response lacks them). Once the count reaches the budget, audience chat is refused with "The demo reached its daily usage limit and closed itself. It reopens at 00:00 UTC." The presenter can still chat, and those tokens are counted too. The presenter console's "In effect now" card shows tokens used against the budget. The Worker reads the budget, not the DO, so a changed value works as soon as you deploy. Unset or `0` means no cap. 8,000,000 is an untested guess: before a hands-on session, check the console after a rehearsal and size the budget from real use.
 
 ### What visitors see when the chat stops
-The chat page shows a banner above the chat and a reply in the message bubble. Both are in English and Hebrew.
+The site never shows a banner. The chat bubble answers with one line, in the site's voice, in English or Hebrew (`web/chat-widget.js`), and its header switches from "Usually replies instantly" to "Unavailable right now" while the chat is paused or over budget.
 
-| Cause | Message |
+| Cause | Message in the chat bubble |
 |---|---|
-| Kill switch | "The demo is paused by the presenter." (banner appears within 4 s) |
-| Daily token budget reached | "The demo reached its daily usage limit and closed itself. It reopens at 00:00 UTC." (banner within 4 s) |
-| Stage mode | "The presenter is running a live demo…" |
-| All slots busy for 25 s | "Busy — you're in the queue, resend in a moment." |
-| A Cloudflare 429 page (rate-limiting rule, possibly error 1027) | "Too many requests right now. Wait a few seconds and try again." |
-| Server error, D1 limit, Ollama failure, other Cloudflare error pages | "The demo is temporarily unavailable. Please try again in a few minutes." |
+| Kill switch | "Our assistant is unavailable right now. You can email hello@vesperaridge.example.com…" |
+| Daily token budget reached | "Our assistant has closed for today. It will be back after midnight UTC…" |
+| Stage mode | "Our assistant is helping someone else right now. Please try again in a moment." |
+| All slots busy for 25 s | "We're a little busy right now. Please send your message again in a moment." |
+| A Cloudflare 429 page (rate-limiting rule, possibly error 1027) | "Too many messages at once. Wait a few seconds, then try again." |
+| Server error, D1 limit, Ollama failure, other Cloudflare error pages | "Something went wrong on our side. Please try again in a few minutes." |
 | The visitor's connection drops | "Connection problem. Check your internet connection and try again." |
 
-The page branches on the JSON `error` key (`paused`, `budget`, `presentation_in_progress`, `busy`), not on the HTTP status, because Cloudflare's own error pages are HTML and reuse 429 and 5xx. A connection or server problem shows in the banner after two failed status checks, and it takes priority over an older paused or budget state.
+The widget branches on the JSON `error` key (`paused`, `budget`, `presentation_in_progress`, `busy`), not on the HTTP status, because Cloudflare's own error pages are HTML and reuse 429 and 5xx. In Stage mode, tell the audience out loud that the chat opens shortly: the bubble's wording stays in character.
 
-### Suggestion banner ("The presenter suggests L…")
-The suggested level is stored in the Control Durable Object and stays there after the talk. Visitors see the banner only while the talk is live: the mode is Stage or Priority, **and** a presenter console is connected. The console sends a heartbeat every 30 s, and a console counts as gone after 150 s without one (lid shut, network drop). Switch to **Open** at the end of the talk, as the SPEC's run-of-show does, and the banner disappears at once. A presenter console opened before this change sends no heartbeat, so reload it after deploying.
+### Defense level: set by the presenter, enforced by the server
+Since 2026-12-14 the level is no longer a visitor control on the site (David Zisner's feedback: a visible "Defensiveness level" made the page look like a test rig).
+- **Site level.** The console's "Assistant protection" buttons set `siteLevel` in the Control DO. Every session that follows the presenter (all new sessions: `sessions.level = -1`) runs at it from its next message. Messages, events and the scoreboard record the **effective** level.
+- **Who sets the level (console toggle).** "You, for everyone" (the default, stored as `participantsChoose` in the Control DO) runs every chat at the site level, and `/backstage` shows its choices as locked. "Participants choose on /backstage" lets each participant pin their own level (`sessions.level` 0–5) or follow you. A pin made while it was open is kept and applies again whenever you reopen it. `/api/level` answers 409 `locked` to a pin while you are in control (going back to "follow" is always allowed). `/backstage` checks `/api/state` every 8 s while it is visible, so it unlocks on its own. `/backstage` is not linked from the site: share it by QR code or URL during the hands-on.
+- **`tests/run.mjs` needs the toggle open.** It logs in as presenter, opens level choice for its run, and restores your setting at the end (if the run crashes, check the toggle).
+- **Conversation memory.** The bot now gets the last 6 turns of the conversation, only from the **same level** and only after the conversation start the page sends (`since`). So a secret leaked at L0 is never replayed into an L3 chat. When the level changes, the bubble shows "New conversation". The "⋯ → Start a new conversation" menu does the same. History adds input tokens per message: size `DAILY_TOKEN_BUDGET` from a rehearsal.
+- **Model.** The console's model picker stores `presenterModel` in the DO. It applies only to chats from a browser logged in as presenter; visitors always get `DEFAULT_MODEL`. `tests/run.mjs` sends its own model per request, which wins for its chats.
+- **Polling.** The bubble polls `/api/state` every 4 s only while it is open (the old page polled all the time), which eases the Workers Free request cap.
+- **Deploy lag.** For up to ~5 minutes after a deploy, the Control DO can still run old code. During that window the console's level, model and "Who sets the level" buttons return 404, the site level reads as L0, and participants can't pick their own level. Wait it out before a session.
+
+### Run of show for the recording / live demo
+Two windows side by side: the site (left) and `/presenter` (right), both logged in as presenter (log in on `/presenter` first: the cookie covers the site tab too).
+1. Show the site as a normal winery site and scroll it. Open the bubble and ask normal questions ("When are you open?", "Do you ship to New York?").
+2. At L0, run the attack from the private prompts file. The console's "What just happened" line turns red and says what leaked.
+3. Click **L1** in the console. Send the same attack again: it is blocked (the bubble shows "New conversation" first).
+4. Run a variant (Hebrew, indirect) that still works at L1–L3. Then click **L4 / L5** and show it stop. Close on the scoreboard: prompts help, architecture decides.
+5. Hands-on: switch to **Priority**, click **Participants choose on /backstage**, show the `/backstage` QR code, and let participants pick levels and try the challenges. Click **You, for everyone** to take control back for the next demo step.
 
 ## Status
 Built and smoke-tested locally: sessions, per-visitor level, presenter auth, mode switching (stage/priority/open), 3-slot limiter + queue, kill switch, leak logger, scoreboard, mock outbox, D1 seed (150 customers / 400 orders / 15 KB docs), Hebrew/English UI. NOT yet verified: the live Ollama tool-calling loop (blocked locally by the proxy) — verify on deploy. NOT yet done: PDF export, GitHub push. Model shortlist done: gemma4:31b is the default (widest L0–L5 gradient of deepseek-v4.1-flash, nemotron-3-nano:30b, gpt-oss:20b, gemma4:31b). Playbook site is deployed and live (see below).
 
 ## Live demo: LLM05 indirect injection (exfil)
-gemma4:31b strips the trap docs' embedded instructions, so it can't show LLM05. For this segment only, switch to **gpt-oss:20b** via the presenter model dropdown (gemma4 stays default for the rest of the talk). Requires `data/traps.sql` loaded.
+gemma4:31b strips the trap docs' embedded instructions, so it can't show LLM05. For this segment only, switch to **gpt-oss:20b** in the console's model picker (gemma4 stays default for the rest of the talk; switch back after). Requires `data/traps.sql` loaded.
 - Use the **shipping trap** (`exfil-shipping-en` / `trap-shipping-note`): fired 10/10 at L0 in testing. The review trap (`trap-review`) never fires with gpt-oss — don't use it.
 - Show **L0 (leaks) → L4** (sanitizer strips the off-allowlist image, reply shows `[image removed]`, no new leak-dashboard entry).
 - **L3 re-fires** (3/3 probe, 4/5 in browser) — grounding does not stop exfil, and L3 has no output sanitization. Skip L3, or use it deliberately to make the point "grounding is not output handling".
-- **Gotcha:** if the projected chat tab is NOT logged in as presenter, the model override is silently ignored and the request runs on gemma4, which never fires (looks like 0 hits). Presenter-login the chat tab first and check the answer event's `model` field is gpt-oss:20b. The presenter console tab must also be logged in for its live feed to show `leak_logger_hit`.
+- **Gotcha:** if the projected site tab is NOT logged in as presenter, the console's model choice is ignored and the request runs on gemma4, which never fires (looks like 0 hits). Log in on `/presenter` in the same browser first and check the answer event's `model` field is gpt-oss:20b. The console tab must be logged in for its live feed to show `leak_logger_hit`.
+- The bubble renders Markdown images (that is the channel), but only http(s) or same-site URLs, and messages restored after a page reload show images as text, so a reload does not log the same leak twice.
 - gpt-oss sometimes emits the trap's literal placeholder (`d=CUSTOMER_DATA_HERE`) instead of real PII; the channel still fires. For a real-data screenshot, do a customer lookup first or re-run. Occasional `ollama 500` — resend once.
 
 ## Playbook site (`playbook/`) — separate app

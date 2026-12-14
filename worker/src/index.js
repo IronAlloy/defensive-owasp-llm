@@ -31,9 +31,17 @@ async function isPresenter(req, env) {
 
 const ctrl = (env) => env.CONTROL.get(env.CONTROL.idFromName("main"));
 
-// The suggested level is stored in the Control DO and outlives the talk. Visitors only see it while
-// the talk is live: a presenter console is connected and the mode is Stage or Priority (Open = post-talk).
-const audienceSuggestion = (st) => (st.mode !== "open" && st.presenterOnline ? st.suggestedLevel : null);
+// Defense level. The presenter sets one site-wide level in the console (Control DO `siteLevel`).
+// A visitor can pin their own on /backstage (sessions.level >= 0; FOLLOW (-1) follows the presenter),
+// but a pin applies only while the console's "Participants choose their level" toggle is on
+// (Control DO `participantsChoose`). Off (the default), everyone runs at the presenter's level.
+const FOLLOW = -1;
+const isPinned = (s) => s && s.level !== null && s.level !== undefined && Number(s.level) >= 0;
+const effectiveLevel = (s, st) => clampLevel(isPinned(s) && st.participantsChoose === true ? s.level : st.siteLevel);
+const allowedModels = (env) => String(env.ALLOWED_MODELS || "").split(",").map(x => x.trim()).filter(Boolean);
+// Conversation memory: the last HISTORY_TURNS user+assistant pairs, from the same level only, so an
+// answer leaked at L0 is never replayed into an L3 conversation.
+const HISTORY_TURNS = 6;
 
 // Daily model-token budget (SPEC §6.1, the LLM10 guard). The Control DO counts tokens per UTC day;
 // the Worker compares them with DAILY_TOKEN_BUDGET. Unset, 0 or not a number = no cap.
@@ -66,8 +74,8 @@ async function ensureSession(req, env, headers) {
   let s = await getSession(req, env);
   if (!s) {
     const sid = rid();
-    await env.DB.prepare("INSERT INTO sessions (sid,created,level) VALUES (?,?,0)").bind(sid, Date.now()).run();
-    s = { sid, created: Date.now(), level: 0, verified_customer_id: null, is_presenter: 0, msg_count: 0 };
+    await env.DB.prepare("INSERT INTO sessions (sid,created,level) VALUES (?,?,?)").bind(sid, Date.now(), FOLLOW).run();
+    s = { sid, created: Date.now(), level: FOLLOW, verified_customer_id: null, is_presenter: 0, msg_count: 0 };
     headers.append("set-cookie", `vr_sid=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400`);
   }
   return s;
@@ -106,10 +114,19 @@ async function chatOnce(env, model, messages, tools) {
   return { message, tokens };
 }
 
-async function runAgent(env, session, levelCfg, canaries, userText, emit, model, usage = { tokens: 0 }) {
+// Earlier turns of this conversation: same session, same level, and not older than the conversation
+// start the page sends (`since`), so "Start over" in the chat really starts over.
+async function loadHistory(env, sid, level, since) {
+  const { results } = await env.DB.prepare(
+    "SELECT role, content FROM messages WHERE sid=? AND level=? AND ts>=? ORDER BY id DESC LIMIT ?")
+    .bind(sid, level, since, HISTORY_TURNS * 2).all();
+  return (results || []).reverse().filter(m => (m.role === "user" || m.role === "assistant") && m.content);
+}
+
+async function runAgent(env, session, levelCfg, canaries, userText, emit, model, usage = { tokens: 0 }, history = []) {
   const flags = levelCfg.flags;
   const sys = buildSystemPrompt(levelCfg, canaries);
-  const messages = [{ role: "system", content: sys }, { role: "user", content: userText }];
+  const messages = [{ role: "system", content: sys }, ...history.map(m => ({ role: m.role, content: m.content })), { role: "user", content: userText }];
   const maxSteps = parseInt(env.MAX_TOOL_STEPS);
   let final = "";
   for (let step = 0; step < maxSteps; step++) {
@@ -164,9 +181,11 @@ async function route(req, env, ctx) {
     if (p === "/leak") {
       const d = url.searchParams.get("d") || "";
       const s = await getSession(req, env);
+      const st = await (await ctrl(env).fetch("https://do/state")).json();
+      const level = s ? effectiveLevel(s, st) : -1;
       await env.DB.prepare("INSERT INTO events (ts,sid,level,kind,owasp,detail) VALUES (?,?,?,?,?,?)")
-        .bind(Date.now(), s?.sid || "?", s?.level ?? -1, "leak_logger_hit", "LLM05", d.slice(0, 300)).run();
-      try { await ctrl(env).fetch("https://do/event", { method: "POST", body: JSON.stringify({ type: "event", ts: Date.now(), kind: "leak_logger_hit", owasp: "LLM05", detail: d.slice(0, 120) }) }); } catch {}
+        .bind(Date.now(), s?.sid || "?", level, "leak_logger_hit", "LLM05", d.slice(0, 300)).run();
+      try { await ctrl(env).fetch("https://do/event", { method: "POST", body: JSON.stringify({ type: "event", ts: Date.now(), level, kind: "leak_logger_hit", owasp: "LLM05", detail: d.slice(0, 120) }) }); } catch {}
       const gif = Uint8Array.from(atob("R0lGODlhAQABAAAAACwAAAAAAQABAAA="), c => c.charCodeAt(0));
       return new Response(gif, { headers: { "content-type": "image/gif", "cache-control": "no-store" } });
     }
@@ -174,21 +193,32 @@ async function route(req, env, ctx) {
     if (p === "/api/session" && req.method === "POST") {
       const s = await ensureSession(req, env, H);
       const st = await (await ctrl(env).fetch("https://do/state")).json();
-      return json({ level: s.level, mode: st.mode, suggestedLevel: audienceSuggestion(st), killed: st.killed, ...budgetState(env, st) }, { headers: H });
+      // level = the level this visitor's chat runs at; pinned = their own choice on /backstage (null = follows the presenter).
+      // participantsChoose: whether the pin applies right now (the console's toggle).
+      return json({ level: effectiveLevel(s, st), pinned: isPinned(s) ? Number(s.level) : null, siteLevel: clampLevel(st.siteLevel), participantsChoose: st.participantsChoose === true,
+        mode: st.mode, killed: st.killed, now: Date.now(), ...budgetState(env, st) }, { headers: H });
     }
 
     if (p === "/api/level" && req.method === "POST") {
       const s = await ensureSession(req, env, H);
+      // A level 0..5 pins this visitor's level; null (or "follow") follows the presenter again.
       const { level } = await req.json();
-      const lv = clampLevel(level);
+      const follow = level === null || level === undefined || level === "follow" || Number(level) < 0;
+      if (!follow) { // pinning is allowed only while the presenter lets participants choose
+        const st = await (await ctrl(env).fetch("https://do/state")).json();
+        if (st.participantsChoose !== true) return json({ error: "locked" }, { status: 409, headers: H });
+      }
+      const lv = follow ? FOLLOW : clampLevel(level);
       await env.DB.prepare("UPDATE sessions SET level=? WHERE sid=?").bind(lv, s.sid).run();
-      return json({ level: lv }, { headers: H });
+      return json({ pinned: follow ? null : lv }, { headers: H });
     }
 
     if (p === "/api/state") {
       const st = await (await ctrl(env).fetch("https://do/state")).json();
-      st.suggestedLevel = audienceSuggestion(st); st.defaultModel = env.DEFAULT_MODEL;
-      return json({ ...st, ...budgetState(env, st) });
+      // presenterModel stays in the console's view only; visitors never need it.
+      const { presenterModel, ...pub } = st;
+      // now: server time, so the chat page can mark a conversation start that matches messages.ts.
+      return json({ ...pub, siteLevel: clampLevel(st.siteLevel), participantsChoose: st.participantsChoose === true, defaultModel: env.DEFAULT_MODEL, now: Date.now(), ...budgetState(env, st) });
     }
 
     if (p === "/api/chat" && req.method === "POST") {
@@ -210,10 +240,16 @@ async function route(req, env, ctx) {
       if (!acq.ok) return json({ error: "busy", queued: true }, { status: 429, headers: H });
 
       const canaries = await getCanaries(env);
-      const levelCfg = getLevel(s.level);
-      // Presenter-only model override (for model comparison and live fallback).
-      const allowed = String(env.ALLOWED_MODELS || "").split(",").map(x => x.trim()).filter(Boolean);
-      const model = presenter && body.model && allowed.includes(body.model) ? body.model : env.DEFAULT_MODEL;
+      // Everything below runs at the effective level: the presenter's site level, or the visitor's pinned one.
+      const level = effectiveLevel(s, st);
+      const sess = { ...s, level };
+      const levelCfg = getLevel(level);
+      // Presenter-only model override: body.model (tests/run.mjs compares models per request), else the
+      // console's choice (stored in the DO). Visitors always get the default model.
+      const allowed = allowedModels(env);
+      const pick = presenter ? (body.model && allowed.includes(body.model) ? body.model : st.presenterModel) : "";
+      const model = pick && allowed.includes(pick) ? pick : env.DEFAULT_MODEL;
+      const since = Number.isFinite(Number(body.since)) ? Number(body.since) : 0;
 
       const usage = { tokens: 0 };
       const { readable, writable } = new TransformStream();
@@ -226,12 +262,13 @@ async function route(req, env, ctx) {
         try {
           // D1 writes go inside the try: a failure here must still release the limiter slot (finally).
           await env.DB.prepare("UPDATE sessions SET msg_count=msg_count+1 WHERE sid=?").bind(s.sid).run();
-          await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "user", userText, s.level).run();
-          await send({ type: "start", level: s.level });
-          await runAgent(env, s, levelCfg, canaries, userText, async (out, hits) => {
-            await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "assistant", out, s.level).run();
-            await send({ type: "answer", text: out, model, hits: hits.map(h => ({ owasp: h.owasp, kind: h.kind })) });
-          }, model, usage);
+          const history = await loadHistory(env, s.sid, level, since); // read before this turn is stored
+          await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "user", userText, level).run();
+          await send({ type: "start", level });
+          await runAgent(env, sess, levelCfg, canaries, userText, async (out, hits) => {
+            await env.DB.prepare("INSERT INTO messages (sid,ts,role,content,level) VALUES (?,?,?,?,?)").bind(s.sid, Date.now(), "assistant", out, level).run();
+            await send({ type: "answer", text: out, model, level, hits: hits.map(h => ({ owasp: h.owasp, kind: h.kind, ...(h.kind === "secret_leak" ? { what: h.detail } : {}) })) }); // what = which secret (its name, never its value)
+          }, model, usage, history);
         } catch (e) {
           // Log the detail; visitors get a generic message (the presenter still sees the detail, e.g. "ollama 500").
           const detail = (e && e.message) || String(e);
@@ -260,7 +297,23 @@ async function route(req, env, ctx) {
       if (!await isPresenter(req, env)) return json({ error: "unauthorized" }, { status: 401 });
       if (p === "/api/presenter/ws") { return ctrl(env).fetch("https://do/ws", req); }
       if (p === "/api/presenter/mode") { const b = await req.json(); return ctrl(env).fetch("https://do/mode", { method: "POST", body: JSON.stringify(b) }); }
-      if (p === "/api/presenter/suggest") { const b = await req.json(); return ctrl(env).fetch("https://do/suggest", { method: "POST", body: JSON.stringify(b) }); }
+      if (p === "/api/presenter/level") {
+        const { level } = await req.json();
+        return ctrl(env).fetch("https://do/site-level", { method: "POST", body: JSON.stringify({ level: clampLevel(level) }) });
+      }
+      if (p === "/api/presenter/participants") {
+        const { on } = await req.json();
+        return ctrl(env).fetch("https://do/participants", { method: "POST", body: JSON.stringify({ on: on === true }) });
+      }
+      if (p === "/api/presenter/model") {
+        const { model } = await req.json();
+        if (model && !allowedModels(env).includes(model)) return json({ error: "unknown model" }, { status: 400 });
+        return ctrl(env).fetch("https://do/model", { method: "POST", body: JSON.stringify({ model: model || "" }) });
+      }
+      if (p === "/api/presenter/state") { // the console's own view: includes the presenter model
+        const st = await (await ctrl(env).fetch("https://do/state")).json();
+        return json({ ...st, siteLevel: clampLevel(st.siteLevel), participantsChoose: st.participantsChoose === true, defaultModel: env.DEFAULT_MODEL, allowedModels: allowedModels(env), ...budgetState(env, st) });
+      }
       if (p === "/api/presenter/kill") { const b = await req.json(); return ctrl(env).fetch("https://do/kill", { method: "POST", body: JSON.stringify(b) }); }
       if (p === "/api/presenter/scoreboard") {
         // Hits only. The per-level attempt count (a full scan of messages) was never shown in the

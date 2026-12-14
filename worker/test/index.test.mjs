@@ -12,14 +12,14 @@ const D1_LIMIT = "D1_ERROR: Your account has exceeded D1's free tier daily row r
 
 // Stub D1. `fail(sql)` decides which statements throw; `first`/`all` give canned results.
 function makeDB({ fail = () => false, first = () => null, all = () => [] } = {}) {
-  const calls = [];
+  const calls = [], binds = []; // binds: [{ sql, args }] for statements that were bound
   return {
-    calls,
+    calls, binds,
     prepare(sql) {
       calls.push(sql);
       const guard = () => { if (fail(sql)) throw new Error(D1_LIMIT); };
       const stmt = {
-        bind: () => stmt,
+        bind: (...args) => { binds.push({ sql, args }); return stmt; },
         first: async () => { guard(); return first(sql); },
         all: async () => { guard(); return { results: all(sql) }; },
         run: async () => { guard(); return {}; },
@@ -110,28 +110,86 @@ test("presenter reset clears the scoreboard cache", async () => {
   assert.equal(db.calls.filter(s => s.startsWith("SELECT") && s.includes("FROM events")).length, 2);
 });
 
-// ---- suggestion banner gating ------------------------------------------------
+// ---- site level (presenter) vs pinned level (visitor, /backstage) -----------------
 const stateFor = async (ctl) => {
   const worker = await loadWorker();
   const r = await worker.fetch(new Request("https://x/api/state"), makeEnv({ db: makeDB(), control: makeControl(ctl) }), {});
   return r.json();
 };
-test("audience gets no suggestion in Open mode (after the talk)", async () => {
-  assert.equal((await stateFor({ mode: "open", suggestedLevel: 3, presenterOnline: true })).suggestedLevel, null);
+test("/api/state reports the site level and never the presenter's model", async () => {
+  const st = await stateFor({ mode: "priority", siteLevel: 3, presenterModel: "secret-model" });
+  assert.equal(st.siteLevel, 3);
+  assert.equal("presenterModel" in st, false);
+  assert.equal((await stateFor({ mode: "open" })).siteLevel, 0, "a DO without siteLevel reads as L0");
 });
-test("audience gets no suggestion when no presenter console is connected", async () => {
-  assert.equal((await stateFor({ mode: "priority", suggestedLevel: 3, presenterOnline: false })).suggestedLevel, null);
+test("/api/session: a pinned level applies only while participants may choose", async () => {
+  const run = async (level, participantsChoose) => {
+    const worker = await loadWorker();
+    const db = makeDB({ first: () => ({ sid: "abc", level }) });
+    const ctl = { mode: "open", siteLevel: 4, killed: false, ...(participantsChoose === undefined ? {} : { participantsChoose }) };
+    const r = await worker.fetch(post("/api/session", {}, "vr_sid=abc"), makeEnv({ db, control: makeControl(ctl) }), {});
+    return r.json();
+  };
+  const follow = await run(-1, true);
+  assert.equal(follow.level, 4); assert.equal(follow.pinned, null); assert.equal(follow.siteLevel, 4);
+  const pinned = await run(1, true);
+  assert.equal(pinned.level, 1); assert.equal(pinned.pinned, 1); assert.equal(pinned.participantsChoose, true);
+  const locked = await run(1, false);
+  assert.equal(locked.level, 4, "presenter in control: the pin is kept but not applied"); assert.equal(locked.pinned, 1);
+  assert.equal((await run(1)).level, 4, "a DO without the flag (old code) keeps the presenter in control");
 });
-test("audience gets the suggestion during the talk", async () => {
-  assert.equal((await stateFor({ mode: "priority", suggestedLevel: 3, presenterOnline: true })).suggestedLevel, 3);
-  assert.equal((await stateFor({ mode: "stage", suggestedLevel: 2, presenterOnline: true })).suggestedLevel, 2);
-});
-test("/api/session applies the same suggestion gating", async () => {
+test("new sessions follow the presenter", async () => {
   const worker = await loadWorker();
-  const db = makeDB({ first: () => ({ sid: "abc", level: 1 }) });
-  const r = await worker.fetch(post("/api/session", {}, "vr_sid=abc"),
-    makeEnv({ db, control: makeControl({ mode: "open", suggestedLevel: 4, presenterOnline: true, killed: false }) }), {});
-  assert.equal((await r.json()).suggestedLevel, null);
+  const db = makeDB();
+  await worker.fetch(post("/api/session", {}), makeEnv({ db, control: makeControl({ mode: "open", siteLevel: 2 }) }), {});
+  const ins = db.binds.find(b => b.sql.startsWith("INSERT INTO sessions"));
+  assert.equal(ins.args[2], -1);
+});
+test("/api/level pins a level, and null goes back to following the presenter", async () => {
+  const worker = await loadWorker();
+  const db = makeDB({ first: () => ({ sid: "abc", level: -1 }) });
+  const env = makeEnv({ db, control: makeControl({ participantsChoose: true }) });
+  assert.deepEqual(await (await worker.fetch(post("/api/level", { level: 9 }, "vr_sid=abc"), env, {})).json(), { pinned: 5 });
+  assert.deepEqual(await (await worker.fetch(post("/api/level", { level: null }, "vr_sid=abc"), env, {})).json(), { pinned: null });
+  const ups = db.binds.filter(b => b.sql.startsWith("UPDATE sessions SET level")).map(b => b.args[0]);
+  assert.deepEqual(ups, [5, -1]);
+});
+test("/api/level refuses a pin while the presenter controls the level, but always allows following", async () => {
+  const worker = await loadWorker();
+  const db = makeDB({ first: () => ({ sid: "abc", level: -1 }) });
+  const env = makeEnv({ db, control: makeControl({ participantsChoose: false }) });
+  const r = await worker.fetch(post("/api/level", { level: 2 }, "vr_sid=abc"), env, {});
+  assert.equal(r.status, 409); assert.deepEqual(await r.json(), { error: "locked" });
+  assert.equal((await worker.fetch(post("/api/level", { level: null }, "vr_sid=abc"), env, {})).status, 200);
+  assert.deepEqual(db.binds.filter(b => b.sql.startsWith("UPDATE sessions SET level")).map(b => b.args[0]), [-1]);
+});
+test("/api/state reports whether participants may choose (false when the DO has no flag)", async () => {
+  assert.equal((await stateFor({ mode: "open", participantsChoose: true })).participantsChoose, true);
+  assert.equal((await stateFor({ mode: "open" })).participantsChoose, false);
+});
+test("only the presenter can open level choice to participants", async () => {
+  const worker = await loadWorker();
+  const env = makeEnv({ db: makeDB(), control: makeControl({}) });
+  assert.equal((await worker.fetch(post("/api/presenter/participants", { on: true }), env, {})).status, 401);
+  const cookie = await presenterCookieFor(PASS);
+  assert.equal((await worker.fetch(post("/api/presenter/participants", { on: true }, cookie), env, {})).status, 200);
+});
+test("Control DO stores the participants flag, strictly boolean", async () => {
+  const st = makeDOState([]);
+  const c = new Control(st, {});
+  await c.fetch(new Request("https://do/participants", { method: "POST", body: JSON.stringify({ on: "yes" }) }));
+  assert.equal((await (await c.fetch(new Request("https://do/state"))).json()).participantsChoose, false, "only true opens it");
+  await c.fetch(new Request("https://do/participants", { method: "POST", body: JSON.stringify({ on: true }) }));
+  assert.equal((await (await c.fetch(new Request("https://do/state"))).json()).participantsChoose, true);
+});
+test("only the presenter can set the site level or the model; unknown models are refused", async () => {
+  const worker = await loadWorker();
+  const env = makeEnv({ db: makeDB(), control: makeControl({}) });
+  assert.equal((await worker.fetch(post("/api/presenter/level", { level: 1 }), env, {})).status, 401);
+  const cookie = await presenterCookieFor(PASS);
+  assert.equal((await worker.fetch(post("/api/presenter/level", { level: 1 }, cookie), env, {})).status, 200);
+  assert.equal((await worker.fetch(post("/api/presenter/model", { model: "evil" }, cookie), env, {})).status, 400);
+  assert.equal((await worker.fetch(post("/api/presenter/model", { model: "m" }, cookie), env, {})).status, 200);
 });
 
 // ---- Control DO: hibernation-safe sockets and console heartbeat ---------------
@@ -311,4 +369,67 @@ test("/api/chat registers its work with waitUntil, so a visitor who disconnects 
     assert.equal(control.counts.release, 1);
     assert.deepEqual(control.counts.releaseTokens, [120]);
   } finally { restore(); }
+});
+
+// ---- chat at the effective level, with conversation memory -----------------------
+// Stub Ollama that records the request bodies it receives.
+function recordOllama(reply = { message: { content: "Hello" }, prompt_eval_count: 1, eval_count: 1 }) {
+  const real = globalThis.fetch; const bodies = [];
+  globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://ollama.com/")) { bodies.push(JSON.parse(init.body)); return Response.json(reply); }
+    return real(url, init);
+  };
+  return { bodies, restore: () => { globalThis.fetch = real; } };
+}
+
+test("a following visitor's chat runs at the site level: messages, events and the answer carry it", async () => {
+  // First model call asks for a tool (logged as a tool_call event), the second answers.
+  const restore = stubOllama([{ message: { tool_calls: [{ function: { name: "search_kb", arguments: { query: "hours" } } }] } },
+    { message: { content: "Hello" }, prompt_eval_count: 1, eval_count: 1 }]);
+  const o = { restore };
+  try {
+    const worker = await loadWorker();
+    const db = makeDB({ first: (sql) => (sql.startsWith("SELECT * FROM sessions") ? { sid: "abc", level: -1 } : null) });
+    const r = await worker.fetch(post("/api/chat", { message: "hi" }, "vr_sid=abc"), makeEnv({ db, control: makeControl({ mode: "open", killed: false, siteLevel: 3 }) }), {});
+    const text = await r.text();
+    assert.match(text, /"type":"start","level":3/);
+    const msgLevels = db.binds.filter(b => b.sql.startsWith("INSERT INTO messages")).map(b => b.args[4]);
+    assert.deepEqual(msgLevels, [3, 3]);
+    const evLevels = db.binds.filter(b => b.sql.startsWith("INSERT INTO events")).map(b => b.args[2]);
+    assert.ok(evLevels.length > 0 && evLevels.every(l => l === 3), "events logged at the effective level");
+  } finally { o.restore(); }
+});
+
+test("history: same level and conversation only, oldest first, read before this turn is stored", async () => {
+  const o = recordOllama();
+  try {
+    const worker = await loadWorker();
+    const db = makeDB({
+      first: (sql) => (sql.startsWith("SELECT * FROM sessions") ? { sid: "abc", level: 2 } : null),
+      all: (sql) => (sql.includes("FROM messages") ? [{ role: "assistant", content: "We open at 10." }, { role: "user", content: "When do you open?" }] : []),
+    });
+    const r = await worker.fetch(post("/api/chat", { message: "And on Sunday?", since: 1234 }, "vr_sid=abc"), makeEnv({ db, control: makeControl({ mode: "open", killed: false, siteLevel: 0, participantsChoose: true }) }), {});
+    await r.text();
+    const q = db.binds.find(b => b.sql.includes("FROM messages"));
+    assert.deepEqual(q.args.slice(0, 3), ["abc", 2, 1234], "session, pinned level, conversation start");
+    const histIdx = db.calls.findIndex(c => c.includes("FROM messages"));
+    const insIdx = db.calls.findIndex(c => c.startsWith("INSERT INTO messages"));
+    assert.ok(histIdx < insIdx, "history read before the new user turn is inserted");
+    const sent = o.bodies[0].messages.map(m => [m.role, m.content]);
+    assert.deepEqual(sent.slice(1), [["user", "When do you open?"], ["assistant", "We open at 10."], ["user", "And on Sunday?"]]);
+  } finally { o.restore(); }
+});
+
+test("the console's model applies to presenter chats only", async () => {
+  const run = async (cookie) => {
+    const o = recordOllama();
+    try {
+      const worker = await loadWorker();
+      const env = { ...makeEnv({ db: sessionDB(), control: makeControl({ mode: "open", killed: false, presenterModel: "alt" }) }), ALLOWED_MODELS: "m,alt" };
+      await (await worker.fetch(post("/api/chat", { message: "hi" }, cookie), env, {})).text();
+      return o.bodies[0].model;
+    } finally { o.restore(); }
+  };
+  assert.equal(await run("vr_sid=abc"), "m");
+  assert.equal(await run(`vr_sid=abc; ${await presenterCookieFor(PASS)}`), "alt");
 });
