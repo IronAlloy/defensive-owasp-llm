@@ -1,0 +1,31 @@
+# Runs the worker's unit tests and a syntax check of the site's scripts on every pull request and on
+# every push to main. No install step: the tests use only Node's built-in test runner and stub the
+# database, the Control Durable Object and the model, so no secrets and no paid calls are involved.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - name: Worker unit tests
+        working-directory: worker
+        run: node --test test/
+      - name: Syntax check of the site and test scripts
+        run: for f in web/*.js tests/run.mjs; do node --check "$f"; done
