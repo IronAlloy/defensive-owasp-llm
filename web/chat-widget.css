@@ -1,0 +1,67 @@
+/* Vespera Ridge chat bubble. Uses the site palette from site.css (variables fall back if missing). */
+.vc-launch{position:fixed;z-index:50;bottom:22px;inset-inline-end:22px;width:62px;height:62px;border-radius:50%;border:0;
+  background:var(--zin,#6B1E2E);color:#fff;box-shadow:0 6px 20px rgba(29,34,27,.28);display:flex;align-items:center;justify-content:center;transition:transform .15s}
+.vc-launch:hover{transform:scale(1.05)}
+.vc-launch svg{width:30px;height:30px;fill:none;stroke:#fff;stroke-width:1.7;stroke-linejoin:round}
+.vc-launch .vc-dot{position:absolute;top:4px;inset-inline-end:4px;width:14px;height:14px;border-radius:50%;background:var(--oak,#B08A57);border:2px solid var(--fog,#EEF0EA)}
+.vc-launch[aria-expanded=true] .vc-dot{display:none}
+.vc-teaser{position:fixed;z-index:50;bottom:96px;inset-inline-end:22px;max-width:270px;background:#fff;color:var(--ink,#1D221B);
+  padding:12px 34px 12px 14px;border-radius:12px 12px 2px 12px;box-shadow:0 6px 20px rgba(29,34,27,.18);font-size:15px;cursor:pointer}
+[dir=rtl] .vc-teaser{border-radius:12px 12px 12px 2px;padding:12px 14px 12px 34px}
+.vc-teaser button{position:absolute;top:6px;inset-inline-end:6px;background:none;border:0;font-size:16px;color:#777;padding:2px 6px}
+.vc-teaser[hidden]{display:none}
+
+.vc-panel{position:fixed;z-index:55;bottom:96px;inset-inline-end:22px;width:384px;height:min(600px,calc(100vh - 120px));background:#fff;
+  border-radius:14px;box-shadow:0 12px 40px rgba(29,34,27,.3);display:flex;flex-direction:column;overflow:hidden;font-family:var(--sans,Assistant,system-ui,sans-serif)}
+.vc-panel[hidden]{display:none}
+.vc-head{background:var(--vine,#2F3B2A);color:#fff;padding:12px 10px 12px 14px;display:flex;align-items:center;gap:10px}
+.vc-ava{width:38px;height:38px;border-radius:50%;background:var(--fog,#EEF0EA);color:var(--zin,#6B1E2E);display:flex;align-items:center;justify-content:center;
+  font-family:var(--serif,Georgia,serif);font-size:20px;flex:none;position:relative}
+.vc-ava::after{content:"";position:absolute;bottom:0;inset-inline-end:0;width:10px;height:10px;border-radius:50%;background:#7bd389;border:2px solid var(--vine,#2F3B2A)}
+.vc-head.off .vc-ava::after{background:#aaa}
+.vc-title{flex:1;min-width:0}
+.vc-title b{display:block;font-size:16px}
+.vc-title span{font-size:13px;opacity:.8}
+.vc-head button{background:none;border:0;color:#fff;padding:6px;line-height:0;border-radius:6px}
+.vc-head button:hover{background:rgba(255,255,255,.12)}
+.vc-head svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.vc-menu{position:absolute;top:58px;inset-inline-end:44px;background:#fff;color:var(--ink,#1D221B);border-radius:8px;box-shadow:0 6px 20px rgba(0,0,0,.18);z-index:2}
+.vc-menu[hidden]{display:none}
+.vc-menu button{display:block;background:none;border:0;padding:10px 16px;font:inherit;font-size:15px;white-space:nowrap;color:inherit}
+.vc-menu button:hover{background:#f2f3ef}
+
+.vc-log{flex:1;overflow-y:auto;padding:16px 14px;display:flex;flex-direction:column;gap:10px;background:#f7f8f4}
+.vc-msg{max-width:84%;padding:9px 13px;font-size:15px;line-height:1.45;word-wrap:break-word;overflow-wrap:anywhere}
+.vc-bot{align-self:flex-start;background:#fff;border:1px solid #e4e6df;border-radius:14px 14px 14px 4px}
+.vc-me{align-self:flex-end;background:var(--vine,#2F3B2A);color:#fff;border-radius:14px 14px 4px 14px;white-space:pre-wrap}
+[dir=rtl] .vc-bot{border-radius:14px 14px 4px 14px}
+[dir=rtl] .vc-me{border-radius:14px 14px 14px 4px}
+.vc-bot img{max-width:100%}
+.vc-bot a{color:var(--zin,#6B1E2E)}
+.vc-bot ul{margin:4px 0;padding-inline-start:18px}
+.vc-bot p{margin:0 0 6px}.vc-bot p:last-child{margin:0}
+.vc-err{align-self:flex-start;color:#7a2a1f;background:#fbeeea;border:1px solid #f0cfc6;border-radius:10px;font-size:14px}
+.vc-sys{align-self:center;font-size:12px;color:#7a8272;display:flex;align-items:center;gap:8px;width:100%}
+.vc-sys::before,.vc-sys::after{content:"";flex:1;border-top:1px solid #dfe2da}
+.vc-typing{display:inline-flex;gap:4px;padding:4px 0}
+.vc-typing i{width:7px;height:7px;border-radius:50%;background:#9aa292;animation:vc-b 1.2s infinite}
+.vc-typing i:nth-child(2){animation-delay:.15s}.vc-typing i:nth-child(3){animation-delay:.3s}
+@keyframes vc-b{0%,60%,100%{transform:none;opacity:.5}30%{transform:translateY(-4px);opacity:1}}
+.vc-quick{display:flex;flex-wrap:wrap;gap:6px}
+.vc-quick button{background:#fff;border:1px solid var(--zin,#6B1E2E);color:var(--zin,#6B1E2E);border-radius:16px;padding:5px 12px;font:inherit;font-size:14px}
+.vc-quick button:hover{background:#f8eef0}
+
+.vc-form{display:flex;gap:8px;padding:10px 12px;border-top:1px solid #e4e6df;align-items:flex-end;background:#fff}
+.vc-form textarea{flex:1;resize:none;border:1px solid #d6d9d0;border-radius:10px;padding:9px 11px;font:inherit;font-size:15px;max-height:110px;min-height:42px;line-height:1.35}
+.vc-form textarea:focus{outline:2px solid var(--vine,#2F3B2A);outline-offset:0;border-color:transparent}
+.vc-form button{width:42px;height:42px;border-radius:50%;border:0;background:var(--zin,#6B1E2E);color:#fff;flex:none;display:flex;align-items:center;justify-content:center}
+.vc-form button[disabled]{opacity:.45;cursor:default}
+.vc-form svg{width:20px;height:20px;fill:currentColor}
+[dir=rtl] .vc-form svg{transform:scaleX(-1)}
+.vc-foot{font-size:11.5px;color:#7a8272;text-align:center;padding:0 12px 8px;background:#fff}
+
+@media (max-width:560px){
+  .vc-panel{inset:0;width:auto;height:auto;border-radius:0;bottom:0}
+  .vc-launch{bottom:16px;inset-inline-end:16px}
+  .vc-teaser{bottom:88px;inset-inline-end:16px}
+}

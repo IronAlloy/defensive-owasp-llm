@@ -1,4 +1,4 @@
-// Control Durable Object: single source of truth for presentation mode, suggested level,
+// Control Durable Object: single source of truth for presentation mode, the site-wide defense level,
 // the 3-slot Ollama concurrency limiter + FIFO queue, and live fan-out to the presenter view.
 const MAX_SLOTS = 3;                 // Ollama Cloud Pro concurrency
 const PRESENTER_RESERVED = 1;        // reserved slot in "priority" mode
@@ -19,7 +19,9 @@ export class Control {
   constructor(state, env) {
     this.state = state; this.env = env;
     this.mode = "open";              // stage | priority | open
-    this.suggestedLevel = 0;
+    this.siteLevel = 0;              // defense level for every visitor who follows the presenter (enforced)
+    this.presenterModel = "";        // model for presenter chats, chosen in the console ("" = site default)
+    this.participantsChoose = false; // console toggle: true = a visitor's own level from /backstage applies
     this.killed = false;
     this.active = 0;                 // in-flight audience requests
     this.presenterActive = 0;
@@ -30,7 +32,9 @@ export class Control {
     this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     this.state.blockConcurrencyWhile(async () => {
       this.mode = (await state.storage.get("mode")) || "open";
-      this.suggestedLevel = (await state.storage.get("suggestedLevel")) || 0;
+      this.siteLevel = (await state.storage.get("siteLevel")) || 0;
+      this.presenterModel = (await state.storage.get("presenterModel")) || "";
+      this.participantsChoose = (await state.storage.get("participantsChoose")) || false;
       this.killed = (await state.storage.get("killed")) || false;
       this.tokens = (await state.storage.get("tokens")) || { day: "", used: 0 };
       this.hits = (await state.storage.get("hits")) || null;
@@ -59,22 +63,30 @@ export class Control {
       const pair = new WebSocketPair();
       this.state.acceptWebSocket(pair[1]);
       pair[1].serializeAttachment({ connectedAt: Date.now() }); // survives hibernation
-      pair[1].send(JSON.stringify({ type: "state", mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed, active: this.active, queued: this.queue.length, tokensToday: this.tokensToday() }));
+      pair[1].send(JSON.stringify({ type: "state", mode: this.mode, siteLevel: this.siteLevel, participantsChoose: this.participantsChoose, presenterModel: this.presenterModel, killed: this.killed, active: this.active, queued: this.queue.length, tokensToday: this.tokensToday() }));
       return new Response(null, { status: 101, webSocket: pair[0] });
     }
     if (p === "/state") {
-      return Response.json({ mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed,
+      return Response.json({ mode: this.mode, siteLevel: this.siteLevel, participantsChoose: this.participantsChoose, presenterModel: this.presenterModel, killed: this.killed,
         active: this.active, queued: this.queue.length, slotsForAudience: this.slotsForAudience(), tokensToday: this.tokensToday(),
         presenterOnline: this.presenterSockets().some(ws => this.isLive(ws)) });
     }
     if (p === "/mode") {
       const { mode } = await req.json(); this.mode = mode; await this.state.storage.put("mode", mode);
-      this.broadcast({ type: "state", mode: this.mode, suggestedLevel: this.suggestedLevel, killed: this.killed });
+      this.broadcast({ type: "state", mode: this.mode, siteLevel: this.siteLevel, killed: this.killed });
       this.pump(); return Response.json({ ok: true });
     }
-    if (p === "/suggest") {
-      const { level } = await req.json(); this.suggestedLevel = level; await this.state.storage.put("suggestedLevel", level);
-      this.broadcast({ type: "suggest", level }); return Response.json({ ok: true });
+    if (p === "/site-level") { // the Worker validates the level before calling this
+      const { level } = await req.json(); this.siteLevel = level; await this.state.storage.put("siteLevel", level);
+      this.broadcast({ type: "state", siteLevel: level }); return Response.json({ ok: true });
+    }
+    if (p === "/participants") { // console toggle: may visitors choose their own level on /backstage?
+      const { on } = await req.json(); this.participantsChoose = on === true; await this.state.storage.put("participantsChoose", this.participantsChoose);
+      this.broadcast({ type: "state", participantsChoose: this.participantsChoose }); return Response.json({ ok: true });
+    }
+    if (p === "/model") { // the Worker checks the model against ALLOWED_MODELS before calling this
+      const { model } = await req.json(); this.presenterModel = model || ""; await this.state.storage.put("presenterModel", this.presenterModel);
+      this.broadcast({ type: "state", presenterModel: this.presenterModel }); return Response.json({ ok: true });
     }
     if (p === "/kill") {
       const { killed } = await req.json(); this.killed = killed; await this.state.storage.put("killed", killed);

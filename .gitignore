@@ -19,3 +19,4 @@ tests/AUTHORING-GUIDE.md
 *.log
 *.bak
 .DS_Store
+.vscode/

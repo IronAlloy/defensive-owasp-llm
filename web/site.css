@@ -1,0 +1,167 @@
+/* Vespera Ridge — public site. Palette from Dry Creek Valley: morning fog, vine leaf, Zinfandel, barrel oak, creek gravel. */
+:root{
+  --fog:#EEF0EA; --panel:#E2E6DC; --gravel:#CFCDC3; --vine:#2F3B2A; --ink:#1D221B; --mut:#58604f;
+  --zin:#6B1E2E; --zin2:#86283b; --oak:#B08A57; --white:#fbfcf9;
+  --serif:"Frank Ruhl Libre",Georgia,serif; --sans:Assistant,system-ui,"Segoe UI",Arial,sans-serif;
+  --wrap:1180px; --pad:clamp(16px,4vw,40px);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important;animation:none!important}}
+body{margin:0;background:var(--fog);color:var(--ink);font-family:var(--sans);font-size:17px;line-height:1.55}
+img{display:block;max-width:100%}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--zin);outline-offset:3px}
+h1,h2,h3,h4{font-family:var(--serif);font-weight:500;line-height:1.15;margin:0}
+h2{font-size:clamp(28px,3.6vw,40px)}
+h3{font-size:21px}
+.skip{position:absolute;inset-inline-start:-999px;top:8px;background:var(--white);padding:8px 12px;z-index:100}
+.skip:focus{inset-inline-start:8px}
+
+/* buttons */
+.btn{display:inline-block;border:1px solid var(--zin);background:var(--zin);color:var(--white);padding:12px 22px;border-radius:2px;
+  font-weight:600;font-size:16px;text-decoration:none;transition:background .15s}
+.btn:hover{background:var(--zin2)}
+.btn.ghost{background:transparent;border-color:var(--white);color:var(--white)}
+.btn.ghost:hover{background:rgba(255,255,255,.12)}
+.btn.line{background:transparent;color:var(--zin)}
+.btn.line:hover{background:rgba(107,30,46,.06)}
+.link{background:none;border:0;padding:0;color:var(--zin);font-weight:600;text-decoration:underline;text-underline-offset:4px}
+.iconbtn{background:none;border:0;padding:8px;line-height:0}
+.iconbtn svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+
+/* promo + header */
+.promo{background:var(--vine);color:#e6eadf;text-align:center;font-size:14px;padding:7px var(--pad)}
+.top{position:sticky;top:0;z-index:20;background:var(--fog);border-bottom:1px solid var(--gravel);
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:10px var(--pad);gap:12px}
+.nav{display:flex;gap:26px;font-size:16px}
+.nav a{text-decoration:none;padding:6px 0;border-bottom:1px solid transparent}
+.nav a:hover{border-color:var(--ink)}
+.menu{display:none}
+.logo{text-align:center;text-decoration:none;display:flex;flex-direction:column;align-items:center}
+.mark{font-family:var(--serif);font-size:27px;letter-spacing:.14em;font-weight:500;white-space:nowrap}
+.est{font-size:13px;color:var(--mut);margin-top:-2px}
+.tools{display:flex;justify-content:flex-end;align-items:center;gap:4px}
+.lang{background:none;border:1px solid var(--gravel);border-radius:2px;padding:4px 10px;font-size:14px}
+.cart{position:relative}
+.count{position:absolute;top:2px;inset-inline-end:0;background:var(--zin);color:#fff;font-size:11px;min-width:17px;height:17px;
+  border-radius:9px;line-height:17px;text-align:center;font-family:var(--sans)}
+
+/* hero */
+.hero{position:relative;height:min(78vh,720px);min-height:460px;color:var(--white);overflow:hidden}
+.slides img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 1.4s ease}
+.slides img.on{opacity:1}
+.hero::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,rgba(20,26,18,.72) 0%,rgba(20,26,18,.15) 55%,rgba(20,26,18,0) 100%)}
+.hero-copy{position:absolute;z-index:2;inset-inline-start:var(--pad);bottom:clamp(48px,9vh,96px);max-width:620px}
+.hero h1{font-size:clamp(36px,5.4vw,64px);font-weight:400;letter-spacing:-.01em}
+.hero p{font-size:19px;max-width:30em;margin:14px 0 24px;color:#eef1e8}
+.cta-row{display:flex;gap:12px;flex-wrap:wrap}
+.dots{position:absolute;z-index:2;bottom:22px;left:50%;transform:translateX(-50%);display:flex;gap:8px}
+.dots button{width:10px;height:10px;border-radius:50%;border:1px solid #fff;background:transparent;padding:0}
+.dots button[aria-selected=true]{background:#fff}
+
+/* the shelf: the signature element */
+.shelf-wrap,.shop,.visit{max-width:var(--wrap);margin:0 auto;padding:clamp(56px,8vw,96px) var(--pad) 0}
+.lede{color:var(--mut);margin:8px 0 0;max-width:38em}
+.shelf{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin-top:36px;padding-bottom:0;border-bottom:10px solid var(--oak);
+  box-shadow:0 14px 0 -6px #8d6c41}
+.shelf button{background:none;border:0;padding:0 0 0;display:flex;flex-direction:column;align-items:center;gap:10px}
+.shelf svg{height:190px;width:auto;transition:transform .25s ease}
+.shelf button:hover svg,.shelf button:focus-visible svg{transform:translateY(-8px)}
+.shelf .nm{font-family:var(--serif);font-size:16px;text-align:center;min-height:2.4em;line-height:1.2;padding:0 2px}
+.shelf button[aria-pressed=true] .nm{color:var(--zin);text-decoration:underline;text-underline-offset:4px}
+
+/* shop */
+.shop-head{display:flex;justify-content:space-between;align-items:end;gap:16px;flex-wrap:wrap}
+.filters{display:flex;gap:6px;flex-wrap:wrap}
+.filters button{background:none;border:1px solid var(--gravel);border-radius:2px;padding:6px 12px;font-size:15px}
+.filters button[aria-pressed=true]{background:var(--vine);border-color:var(--vine);color:#fff}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:28px 20px;margin-top:28px}
+.card{display:flex;flex-direction:column}
+.card .pic{background:var(--panel);aspect-ratio:4/5;display:flex;align-items:center;justify-content:center;position:relative}
+.card .pic svg{position:absolute;top:9%;left:0;width:100%;height:82%}
+.badge{position:absolute;top:10px;inset-inline-start:10px;background:var(--white);color:var(--ink);font-size:13px;padding:2px 8px;border-radius:2px}
+.badge.res{background:var(--oak);color:#fff}
+.badge.out{background:var(--ink);color:#fff}
+.card h3{font-size:19px;margin-top:12px}
+.card .meta{color:var(--mut);font-size:15px;margin:2px 0 6px}
+.price{font-weight:700;font-size:18px;margin:0}
+.card .meta{margin:2px 0 10px}
+.price small{font-weight:400;color:var(--mut);font-size:14px;margin-inline-start:6px}
+.buy{display:flex;gap:8px;margin-top:10px;align-items:stretch}
+.qty{display:flex;border:1px solid var(--gravel);border-radius:2px}
+.qty button{background:none;border:0;width:32px}
+.qty span{min-width:26px;text-align:center;align-self:center}
+.buy .btn{flex:1;padding:9px 12px;font-size:15px}
+.buy .btn[disabled]{background:var(--gravel);border-color:var(--gravel);color:var(--mut);cursor:not-allowed}
+#showAll{margin-top:28px}
+
+/* club */
+.club{max-width:var(--wrap);margin:clamp(56px,8vw,96px) auto 0;padding:0 var(--pad);display:grid;grid-template-columns:5fr 6fr;gap:clamp(24px,5vw,64px);align-items:center}
+.club-img{width:100%;aspect-ratio:4/5;object-fit:cover}
+.club-copy>p{color:var(--mut);margin:10px 0 22px;max-width:34em}
+.tiers{list-style:none;margin:0 0 26px;padding:0;border-top:1px solid var(--gravel)}
+.tiers li{display:grid;grid-template-columns:150px 1fr;gap:12px;padding:14px 0;border-bottom:1px solid var(--gravel);align-items:baseline}
+.tiers p{margin:0}
+
+/* visit */
+.visit-row{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-top:28px}
+.visit img{aspect-ratio:3/2;object-fit:cover;width:100%;margin-bottom:14px}
+.visit p{color:var(--mut);margin:6px 0 10px}
+
+/* story */
+.story{max-width:var(--wrap);margin:clamp(56px,8vw,96px) auto 0;padding:0 var(--pad);display:grid;grid-template-columns:1fr 1fr;gap:clamp(24px,5vw,64px);align-items:center}
+.story p{font-family:var(--serif);font-size:21px;line-height:1.6;margin:14px 0 0;max-width:30em}
+.story img{aspect-ratio:3/2;object-fit:cover;width:100%}
+
+/* footer */
+.foot{background:var(--vine);color:#dfe4d7;margin-top:clamp(64px,9vw,112px);padding:48px var(--pad) 24px}
+.cols{max-width:var(--wrap);margin:0 auto;display:grid;grid-template-columns:repeat(3,1fr) 1.4fr;gap:28px}
+.foot h4{font-size:18px;color:#fff;margin-bottom:10px}
+.foot .cols>div>a,.foot .cols>div>button{display:block;background:none;border:0;padding:3px 0;text-align:start;text-decoration:none;color:#dfe4d7;font-size:15px}
+.foot .cols a:hover,.foot .cols button:hover{color:#fff;text-decoration:underline}
+.foot .brand .mark{color:#fff;font-size:22px}
+.foot .brand p{font-size:15px;margin:8px 0 0}
+.fict{max-width:var(--wrap);margin:36px auto 0;padding-top:16px;border-top:1px solid #4a5743;font-size:13px;color:#b9c2ad}
+
+/* age gate */
+.gate{position:fixed;inset:0;z-index:60;background:rgba(29,34,27,.55);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px}
+.gate[hidden]{display:none}
+.gate-card{background:var(--fog);max-width:420px;width:100%;padding:36px 32px 24px;text-align:center;border-top:6px solid var(--zin)}
+.gate-card h2{font-size:28px;margin:18px 0 20px}
+.gate-btns{display:flex;gap:10px;justify-content:center}
+.gate-no{color:var(--zin);margin:14px 0 0}
+.gate-fict{font-size:14px;color:var(--mut);margin:24px 0 0;padding-top:16px;border-top:1px solid var(--gravel)}
+
+/* toast */
+.toast{position:fixed;bottom:24px;inset-inline-start:50%;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 18px;border-radius:2px;z-index:70;font-size:15px;max-width:90vw}
+[dir=rtl] .toast{transform:translateX(50%)}
+.toast[hidden]{display:none}
+
+/* Hebrew */
+[dir=rtl] .mark{letter-spacing:.06em}
+
+@media (max-width:1000px){
+  .grid{grid-template-columns:repeat(3,1fr)}
+  .shelf{grid-template-columns:repeat(4,1fr);row-gap:20px}
+}
+@media (max-width:760px){
+  body{font-size:16px}
+  .top{grid-template-columns:auto 1fr auto}
+  .menu{display:block}
+  .nav{display:none;position:absolute;top:100%;inset-inline:0;background:var(--fog);flex-direction:column;gap:0;padding:8px var(--pad) 16px;border-bottom:1px solid var(--gravel)}
+  .nav.open{display:flex}
+  .nav a{padding:10px 0;border-bottom:1px solid var(--gravel)}
+  .mark{font-size:21px}
+  .est{display:none}
+  .tools .iconbtn:not(.cart){display:none}
+  .grid{grid-template-columns:repeat(2,1fr);gap:24px 12px}
+  .shelf svg{height:140px}
+  .club,.story{grid-template-columns:1fr}
+  .club-img{aspect-ratio:3/2}
+  .tiers li{grid-template-columns:1fr;gap:2px}
+  .visit-row{grid-template-columns:1fr}
+  .cols{grid-template-columns:1fr 1fr}
+  .buy{flex-direction:column}
+}
