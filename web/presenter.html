@@ -156,7 +156,7 @@ function render(){
   if(state.mode) items.push("<li>"+(MODE_TEXT[state.mode]||("<b>"+esc(state.mode)+"</b>"))+"</li>");
   if(state.siteLevel!=null) items.push(state.participantsChoose
     ?"<li><b>Level: participants choose</b> — L"+state.siteLevel+" for anyone who did not pick their own on /backstage.</li>"
-    :"<li><b>Level: L"+state.siteLevel+" for everyone</b> — set by you; /backstage shows it as locked.</li>");
+    :"<li><b>Level: L"+state.siteLevel+" for everyone</b> — set by you; /backstage shows only this level, not the list to choose from.</li>");
   if(state.tokenBudget>0&&state.tokensToday!=null){const used=state.tokensToday.toLocaleString(),cap=state.tokenBudget.toLocaleString();
     items.push(state.tokensToday>=state.tokenBudget
       ?'<li class="paused"><b>Daily token budget reached ('+used+' of '+cap+')</b> — audience chat is closed automatically. Your own messages still run. It reopens at 00:00 UTC, or raise DAILY_TOKEN_BUDGET in worker/wrangler.toml and redeploy.</li>'
