@@ -49,6 +49,8 @@ npx wrangler login
 npx wrangler d1 create vr_db          # paste the returned database_id into wrangler.toml
 bash scripts/seed-remote.sh   # uses --command chunks; `--file --remote` (the /import API) returned
                               # "Authentication error [10000]" with an OAuth login on 2026-09-26
+                              # A chunk must not START with a "--" SQL comment: wrangler then reads the
+                              # --command value as options ("Unknown arguments", 2026-12-14). Comments go last.
 # Already deployed before 2026-12-14? Don't re-run the whole seed (duplicate keys). Add only the new offer row:
 #   npx wrangler d1 execute vr_db --remote --yes --command "$(cat seed-chunks/006-offers.sql)"
 npx wrangler secret put OLLAMA_API_KEY
