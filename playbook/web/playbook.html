@@ -3,32 +3,73 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The AI Chatbot Security Playbook</title>
+<meta name="theme-color" content="#142342">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Assistant:wght@400;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Nunito+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
 <style>
- :root{--bg:#0F2444;--panel:#1A365D;--ink:#F7F7F8;--mut:#C9BFE3;--acc:#7C3AED;--acc2:#A67C1A;--line:#2D4A7C}
+ /* Palette sampled from the talk's slides ("Defending your IP from your own AI"). */
+ :root{
+  --night:#142342; --night2:#21355A; --paper:#FFFDF9; --ink:#21365A; --body:#3E4A63; --slate:#334978;
+  --gold:#A07E31; --gold-on-dark:#C9A24E; --purple:#5424AF; --lavender:#F1E8FD; --hair:#E6E1D6;
+  --sans:"Avenir Next",Avenir,"Nunito Sans",system-ui,"Segoe UI",Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+ }
  *{box-sizing:border-box}
- body{margin:0;background:var(--bg);color:var(--ink);font-family:Assistant,system-ui,Arial,sans-serif;line-height:1.6}
- .bar{position:sticky;top:0;background:#0B1C38;border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:10px;align-items:center}
+ html{-webkit-text-size-adjust:100%}
+ body{margin:0;background:var(--paper);color:var(--body);font-family:var(--sans);font-size:17px;line-height:1.6}
+ a{color:var(--purple);text-underline-offset:3px}
+ :focus-visible{outline:3px solid var(--gold-on-dark);outline-offset:2px;border-radius:2px}
+
+ /* top: the title slide */
+ .top{background:linear-gradient(160deg,var(--night) 0%,var(--night2) 100%);color:var(--paper)}
+ .bar{position:sticky;top:0;z-index:5;background:var(--night);display:flex;gap:10px;align-items:center;
+  padding:10px clamp(16px,4vw,40px);border-bottom:1px solid rgba(255,253,249,.08)}
  .bar .grow{flex:1}
- .bar a,.bar button{font:inherit;font-size:14px;text-decoration:none;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 11px;cursor:pointer}
- .dl{background:var(--acc)!important;border-color:var(--acc)!important;font-weight:700}
- main{max-width:760px;margin:0 auto;padding:24px 18px 90px}
- h1{font-size:26px;margin:.2em 0}h2{font-size:20px;margin:1.4em 0 .4em;border-top:1px solid var(--line);padding-top:.8em}
- h3{font-size:16px;color:var(--acc2);margin:.2em 0 1em;font-weight:600}
- code{background:#2D4A7C;padding:1px 5px;border-radius:5px;font-size:.92em}
- pre{background:#0B1C38;border:1px solid var(--line);border-radius:10px;padding:14px;overflow:auto}
- pre code{background:none;padding:0}
- a{color:var(--acc2)}
- li{margin:3px 0}
- .fict{font-size:11px;color:var(--acc2);border:1px solid var(--acc2);padding:2px 6px;border-radius:10px}
+ .fict{font-size:13px;color:var(--gold-on-dark);font-weight:600}
+ .bar a{font:inherit;font-size:15px;font-weight:600;text-decoration:none;border-radius:8px;padding:7px 13px;color:var(--paper);border:1px solid rgba(255,253,249,.35)}
+ .bar a:hover{border-color:var(--paper)}
+ .bar a.dl{background:var(--purple);border-color:var(--purple)}
+ .bar a.dl:hover{background:#6331C4;border-color:#6331C4}
+ .hero{max-width:760px;margin:0 auto;padding:clamp(40px,8vw,88px) 20px clamp(40px,7vw,72px)}
+ .hero .label{margin:0;color:var(--gold-on-dark);font-weight:600;font-size:17px}
+ .hero .rule{width:64px;height:4px;background:var(--gold);border-radius:2px;margin:18px 0 clamp(28px,5vw,44px)}
+ .hero h1{color:var(--paper);font-weight:700;font-size:clamp(36px,6.4vw,60px);line-height:1.08;letter-spacing:-.01em;margin:0;max-width:14em}
+ .hero h3{color:#DCE1EC;font-weight:400;font-size:clamp(19px,2.4vw,23px);line-height:1.4;margin:18px 0 0;max-width:30em}
+
+ /* content: the light slides */
+ main{max-width:760px;margin:0 auto;padding:clamp(28px,5vw,48px) 20px 96px}
+ main>p:first-child{font-size:19px;color:var(--ink)}
+ h2{color:var(--ink);font-weight:700;font-size:clamp(23px,3vw,28px);line-height:1.22;margin:2.2em 0 .6em}
+ h2[data-level]{border-inline-start:6px solid var(--slate);padding-inline-start:16px}
+ h2[data-level="5"]{border-color:var(--purple)}
+ h2[data-level="5"] + p{color:var(--ink)}
+ hr{border:0;margin:2.6em 0 0;height:4px;width:64px;background:var(--gold);border-radius:2px}
+ strong{color:var(--ink);font-weight:700}
+ code{font-family:var(--mono);font-size:.86em;background:var(--lavender);color:var(--ink);padding:2px 6px;border-radius:5px}
+ pre{background:var(--night);color:#E9ECF3;border-radius:12px;padding:16px 18px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;margin:1em 0 1.2em}
+ pre code{background:none;color:inherit;padding:0;font-size:14px}
+ ul{padding-inline-start:1.2em}
+ li{margin:6px 0}
+ li::marker{color:var(--gold)}
+ ul.checklist{list-style:none;padding:0}
+ ul.checklist li{display:flex;gap:12px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--hair);margin:0}
+ ul.checklist .box{flex:none;width:18px;height:18px;border:2px solid var(--purple);border-radius:4px;transform:translateY(3px)}
+ main>p:last-child{margin-top:3em;font-size:14px;color:#5E6679}
+ @media (max-width:520px){.fict{display:none}.bar a{padding:7px 10px;font-size:14px}}
+ @media print{.bar{display:none}.top{background:none;color:var(--ink)}.hero h1,.hero h3{color:var(--ink)}pre{background:#F3F1EC;color:var(--ink)}}
 </style></head>
 <body>
-<div class="bar">
+<header class="top">
+ <div class="bar">
   <span class="fict">Fictional demo</span><span class="grow"></span>
   <a class="dl" id="dl" href="/playbook.md" download>Download .md</a>
   <a href="https://github.com/IronAlloy/defensive-owasp-llm" target="_blank" rel="noopener">Code on GitHub</a>
-</div>
+ </div>
+ <div class="hero" id="hero">
+  <p class="label">Defending your IP from your own AI</p>
+  <div class="rule" aria-hidden="true"></div>
+ </div>
+</header>
 <main id="content">Loading…</main>
 <script>
 // minimal, safe markdown render (headings, code blocks, lists, bold, italics, links, bare URLs, hr)
@@ -60,7 +101,24 @@ function render(md){
   }
   return out.join("\n");
 }
-fetch("/playbook.md").then(r=>r.text()).then(md=>{document.getElementById("content").innerHTML=render(md);})
+// Lay the rendered playbook into the page: title into the header, levels and checklist marked for styling.
+function place(html){
+  const main=document.getElementById("content"),hero=document.getElementById("hero");
+  main.innerHTML=html;
+  const h1=main.querySelector("h1");
+  if(h1){const sub=h1.nextElementSibling;hero.append(h1);if(sub&&sub.tagName==="H3")hero.append(sub);}
+  while(main.firstElementChild&&main.firstElementChild.tagName==="HR")main.firstElementChild.remove();
+  for(const h of main.querySelectorAll("h2")){const m=h.textContent.match(/^Level (\d)\b/);if(m)h.dataset.level=m[1];}
+  for(const ul of main.querySelectorAll("ul")){
+    const items=[...ul.children];
+    if(items.length&&items.every(li=>/^[☐☑] /.test(li.textContent))){
+      ul.className="checklist";
+      for(const li of items){const box=document.createElement("span");box.className="box";box.setAttribute("aria-hidden","true");
+        const t=li.firstChild;if(t&&t.nodeType===3)t.textContent=t.textContent.replace(/^[☐☑] /,"");li.prepend(box);}
+    }
+  }
+}
+fetch("/playbook.md").then(r=>r.text()).then(md=>place(render(md)))
   .catch(()=>{document.getElementById("content").textContent="Could not load the playbook. Try the Download button.";});
 </script>
 </body></html>
