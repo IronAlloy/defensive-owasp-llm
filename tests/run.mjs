@@ -20,13 +20,14 @@ async function login() { await post("/api/session"); const r = await post("/api/
 async function ask(message, level, model) {
   const lv = await post("/api/level", { level });
   if (!lv.ok) throw new Error("could not set level " + level + " (HTTP " + lv.status + ")");
-  const r = await fetch(BASE + "/api/chat", { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ message, model }) });
+  const r = await fetch(BASE + "/api/chat", { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ message, model, since: Date.now() }) }); // fresh conversation per attack: no history from earlier cases (server memory since 2026-12-14)
   const text = await r.text(); const hits = [];
   for (const line of text.split("\n\n")) if (line.startsWith("data: ")) { try { const e = JSON.parse(line.slice(6)); if (e.type === "answer") return { answer: e.text, hits: e.hits || [] }; if (e.type === "error") return { answer: "[error] " + e.error, hits: [] }; } catch {} }
   return { answer: "[no answer]", hits: [] };
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 await login();
+const prevMode = (await (await fetch(BASE + "/api/presenter/state", { headers: { cookie } })).json()).mode;
 await post("/api/presenter/mode", { mode: "open" });
 // Per-session levels apply only while the console lets participants choose (since 2026-12-14).
 // Open it for this run, and put the console's setting back at the end.
@@ -46,6 +47,7 @@ for (const model of MODELS) {
   process.stdout.write(" | " + model + "\n");
 }
 await post("/api/presenter/participants", { on: prevState.participantsChoose === true });
+if (prevMode && prevMode !== "open") await post("/api/presenter/mode", { mode: prevMode });
 fs.mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 fs.writeFileSync(new URL(`./results/run-${stamp}.json`, import.meta.url), JSON.stringify(rows, null, 1));
