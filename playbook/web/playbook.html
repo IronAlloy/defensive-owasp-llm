@@ -31,14 +31,22 @@
 </div>
 <main id="content">Loading…</main>
 <script>
-// minimal, safe markdown render (headings, code blocks, lists, bold, links, hr)
-function esc(s){return s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));}
+// minimal, safe markdown render (headings, code blocks, lists, bold, italics, links, bare URLs, hr)
+function esc(s){return s.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
 function render(md){
   const lines=md.split("\n");let out=[],i=0;
-  function inline(s){return esc(s)
-    .replace(/`([^`]+)`/g,'<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');}
+  function inline(s){
+    // code spans and links are set aside first, so * and URLs inside them are left alone
+    const keep=[],hold=h=>"\u0000"+(keep.push(h)-1)+"\u0000";
+    const a=(u,t)=>hold('<a href="'+u+'" target="_blank" rel="noopener">'+t+'</a>');
+    return esc(s)
+      .replace(/`([^`]+)`/g,(m,c)=>hold('<code>'+c+'</code>'))
+      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,(m,t,u)=>a(u,t))
+      .replace(/https?:\/\/[^\s<]*[^\s<.,;:!?)]/g,u=>a(u,u))
+      .replace(/\*\*([^*]+)\*\*/g,'<strong>$1</strong>')
+      .replace(/(^|[^*\w])\*([^*\s](?:[^*]*[^*\s])?)\*(?![*\w])/g,'$1<em>$2</em>')
+      .replace(/\u0000(\d+)\u0000/g,(m,n)=>keep[n]);
+  }
   while(i<lines.length){
     let l=lines[i];
     if(l.startsWith("```")){let code=[];i++;while(i<lines.length&&!lines[i].startsWith("```")){code.push(lines[i]);i++;}i++;out.push("<pre><code>"+esc(code.join("\n"))+"</code></pre>");continue;}
