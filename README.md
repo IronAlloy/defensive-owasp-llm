@@ -126,7 +126,7 @@ Read this before changing anything. [RUNNING.md](RUNNING.md) has the details beh
 - `web/presenter.html` keeps its logic in an inline script that tests can't check. After a merge that touches it, open `/presenter` locally and confirm the six level buttons appear and the header says "live".
 - After a deploy, the `Control` Durable Object can run the old code for about 5 minutes. Wait before judging a DO change.
 
-**Where the truth lives:** the code first, then [RUNNING.md](RUNNING.md) for operations. [SPEC.md](SPEC.md) is the original design: parts of it (such as its folder layout) describe plans that changed.
+**Where the truth lives:** the code first, then [RUNNING.md](RUNNING.md) for operations. [SPEC.md](SPEC.md) is the original design: parts of it describe plans that changed, so check it against the code.
 
 ## License
 

@@ -179,8 +179,8 @@ Pages (revised 2026-12-14):
 - `/backstage` — hands-on page, shared by QR code: follow the presenter or pin your own level (while the presenter controls the level, it shows only the level in effect), challenge goals, and what your own chat leaked (sent from the site tab in the same browser).
 - `/presenter` — "Assistant protection" level buttons (L0–L5, plain-language names), a plain-language "What just happened" line, mode switch, model picker, kill switch, live event feed, scoreboard, mock outbox.
 - The `/wait` waiting room was never built; in Stage mode the chat bubble answers that the assistant is busy.
-- `/playbook` — the post-talk takeaway (see §11).
-- `/about` — "all data is fictional" notice and privacy note.
+- The playbook (see §11) is not a page of this site: it is a separate site at `defensive-playbook.ironalloy.info`.
+- The `/about` page was never built. The age gate and the footer of `/` carry the "all data is fictional" notice; there is no separate privacy note.
 
 Hebrew and English:
 - UI language: English by default; toggle to Hebrew (full RTL layout). Choice remembered per visitor.
@@ -250,18 +250,23 @@ The exact scripted prompts are kept in a private file and finalized after model 
 
 ## 14. Repository layout
 
-Public repo: `github.com/IronAlloy/<repo-name>` (new). Secrets only in Wrangler secrets / `.dev.vars` (git-ignored). The private attack-script file stays out of the repo.
+Public repo: `github.com/IronAlloy/defensive-owasp-llm`. Secrets only in Wrangler secrets / `.dev.vars` (git-ignored). The private attack material stays out of the repo (git-ignored): the attack prompts (`tests/attacks.private.json`), the trap documents (`data/traps.sql`), test results (`tests/results/`) and the case-authoring guide.
+
+Layout as built (revised 2026-12-17; the planned top-level `levels/` folder and root `wrangler.toml` were never created):
 
 ```
 defensive-owasp-llm/
-  SPEC.md
-  worker/            # Cloudflare Worker + Durable Object
-  web/               # static UI (he/en)
-  data/              # generator script + generated mock data
-  levels/            # system prompt and config per level (L0–L5)
-  playbook/          # separate static site for the playbook (Worker `vr-leads`; no sign-up)
-  tests/             # automated attack-suite runner against each level
-  wrangler.toml
+  README.md          # overview for visitors and AI agents
+  SPEC.md            # this file
+  RUNNING.md         # operations: local dev, deploy, failure modes, run of show
+  worker/            # Cloudflare Worker + Durable Object `Control`, D1 schema and seed, wrangler.toml
+    src/levels.js    # system prompt and flags per level (L0–L5)
+    test/            # unit tests (Node's built-in runner)
+  web/               # static UI (he/en): winery site, chat bubble, presenter console, /backstage
+  data/              # mock-data generators + generated data
+  playbook/          # separate static site for the playbook (Worker `vr-leads`, own wrangler.toml; no sign-up)
+  tests/             # attack-suite runner and report against each level
+  .github/workflows/ # CI: unit tests and syntax checks on every pull request
 ```
 
 ---
